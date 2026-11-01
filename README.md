@@ -1,6 +1,20 @@
-# tg-picker —— 绕过 Telegram「禁止保存」的图片挑选器
+<div align="center">
 
-> 🌐 语言 / Language：**中文** ｜ [English](README.en.md)
+# tg-picker
+
+**Telegram 图片/视频挑选器 —— 绕过「禁止保存」，缩略图墙浏览、点选即存。**
+
+![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
+![Linux x64](https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black)
+
+![release](https://img.shields.io/github/v/release/yunyiss/tg-picker?label=release&color=success)
+![license](https://img.shields.io/github/license/yunyiss/tg-picker?label=license&color=blue)
+![python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
+
+[快速开始](#快速开始) · [下载](https://github.com/yunyiss/tg-picker/releases) · [更新日志](CHANGELOG.md) ·
+[参与贡献](DEVELOPMENT.md) · [English](README.en.md)
+
+</div>
 
 Telegram 的群组/频道可以开启 **「禁止保存」**（Restrict Saving Content），
 开启后官方客户端会隐藏保存与转发按钮，图片视频只能看、存不下来。

@@ -1,6 +1,20 @@
-# tg-picker — an image picker that works around Telegram's "Restrict Saving Content"
+<div align="center">
 
-> 🌐 Language / 语言: **English** | [中文](README.md)
+# tg-picker
+
+**A Telegram photo/video picker for "Restrict Saving Content" — browse a thumbnail wall, save only what you pick.**
+
+![Windows 10/11](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)
+![Linux x64](https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black)
+
+![release](https://img.shields.io/github/v/release/yunyiss/tg-picker?label=release&color=success)
+![license](https://img.shields.io/github/license/yunyiss/tg-picker?label=license&color=blue)
+![python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
+
+[Quick start](#quick-start) · [Download](https://github.com/yunyiss/tg-picker/releases) · [Changelog](CHANGELOG.md) ·
+[Contributing](DEVELOPMENT.en.md) · [中文](README.md)
+
+</div>
 
 Telegram groups and channels can enable **"Restrict Saving Content"**. When it is on,
 the official clients hide the save and forward buttons, so photos and videos can be
