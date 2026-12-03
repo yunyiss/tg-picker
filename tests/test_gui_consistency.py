@@ -80,13 +80,15 @@ def two_apps(tk_root):
 def test_action_bar_layout_matches_between_modes(two_apps):
     """操作条版式一致：第 1 行=保存到；第 2 行=选择操作（左）+ 主按钮/取消（右）。"""
     cache_app, online_app = two_apps
+    cache_app.root.update()          # 先完成布局，下面的按钮坐标断言才有意义
     c_row1, c_row2 = cache_app.e_out.master, cache_app.b_save.master
     o_row1, o_row2 = online_app.e_out.master, online_app.b_dl.master
 
-    # 第 1 行：浏览 / 打开目录，顺序与文案两模式完全一致
+    # 第 1 行：右侧依次为浏览 / 打开目录（先 pack 右侧按钮，避免被输入框挤窄）
     expect_row1 = [i18n.t("common.browse"), i18n.t("common.open_dir")]
-    assert _texts(c_row1, "left")[-2:] == expect_row1
-    assert _texts(o_row1, "left")[-2:] == expect_row1
+    for row in (c_row1, o_row1):
+        right = sorted(_buttons(row, "right"), key=lambda w: w.winfo_x())
+        assert [str(w.cget("text")) for w in right] == expect_row1
 
     # 第 2 行左侧：计数 + 全选 / 反选 / 清除选择（两模式同序）
     expect_sel = [i18n.t("common.count_none"), i18n.t("common.select_all"),

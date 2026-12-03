@@ -462,15 +462,16 @@ class App(LangMixin):
         r1.pack(fill="x")
         self._T(ttk.Label(r1, style="Sub.TLabel"),
                 "online.actions.out_label").pack(side="left")
+        # 右侧按钮先 pack，避免输入框 expand 时把它们挤窄
+        self._T(PillButton(r1, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_open_dir),
+                "common.open_dir").pack(side="right")
+        self._T(PillButton(r1, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_pick_dir),
+                "common.browse").pack(side="right", padx=(0, 8))
         self.e_out = ttk.Entry(r1, width=58)
         self.e_out.insert(0, str(DEFAULT_OUT))
         self.e_out.pack(side="left", fill="x", expand=True, padx=(8, 8))
-        self._T(PillButton(r1, variant="secondary", font_size=9,
-                           padx=12, pady=5, command=self.on_pick_dir),
-                "common.browse").pack(side="left", padx=(0, 8))
-        self._T(PillButton(r1, variant="secondary", font_size=9,
-                           padx=12, pady=5, command=self.on_open_dir),
-                "common.open_dir").pack(side="left")
 
         # 第 2 行：计数 + 选择操作（左）+ 主按钮 / 取消（右）
         r2 = ttk.Frame(f, style="Panel.TFrame")

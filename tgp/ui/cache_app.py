@@ -334,11 +334,12 @@ class CacheApp(LangMixin):
                 "cache.setup.tdata_label").pack(anchor="w")
         r = ttk.Frame(wrap, style="Panel.TFrame")
         r.pack(fill="x", pady=(4, 12))
-        self.e_tdata = ttk.Entry(r)
-        self.e_tdata.pack(side="left", fill="x", expand=True)
+        # 先给右侧按钮预留空间，再让输入框吃掉剩余宽度；反过来会把按钮挤没
         self._T(PillButton(r, variant="secondary", font_size=9,
                            padx=12, pady=5, command=self.on_browse),
-                "common.browse").pack(side="left", padx=(6, 0))
+                "common.browse").pack(side="right", padx=(6, 0))
+        self.e_tdata = ttk.Entry(r)
+        self.e_tdata.pack(side="left", fill="x", expand=True)
 
         self._T(ttk.Label(wrap, style="Sub.TLabel"),
                 "cache.setup.passcode_label").pack(anchor="w")
@@ -370,9 +371,9 @@ class CacheApp(LangMixin):
     def _build_more_settings(self, parent) -> None:
         """高级项：扫描格式、性能档位、清理缓存。"""
         self._T(ttk.Label(parent, style="Sub.TLabel"),
-                "cache.setup.formats_label").pack(anchor="w", pady=(8, 0))
+                "cache.setup.formats_label").pack(anchor="w", pady=(6, 0))
         fmt = ttk.Frame(parent, style="Panel.TFrame")
-        fmt.pack(fill="x", pady=(4, 10))
+        fmt.pack(fill="x", pady=(4, 6))
         # 「全选」框：三态显示（全选 "1" / 半选 "" / 全不选 "0"），随各格式勾选实时同步。
         # ttk::checkbutton 在 Tk 8.6 不支持三态，故这一个用经典 tk.Checkbutton。
         self.v_all = tk.StringVar(value="1")
@@ -401,7 +402,7 @@ class CacheApp(LangMixin):
         self.cb_gear = ttk.Combobox(parent, state="readonly",
                                     values=self._gear_labels())
         self.cb_gear.set(self._gear_label("balanced"))
-        self.cb_gear.pack(fill="x", pady=(4, 10))
+        self.cb_gear.pack(fill="x", pady=(4, 6))
         self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
 
         self.v_bydate = tk.BooleanVar(value=False)
@@ -409,7 +410,7 @@ class CacheApp(LangMixin):
             ttk.Checkbutton(parent, variable=self.v_bydate,
                             style="TCheckbutton"),
             "cache.bottom.bydate")
-        self.cb_bydate.pack(anchor="w", pady=(0, 10))
+        self.cb_bydate.pack(anchor="w", pady=(0, 6))
 
         self.b_clean = self._T(
             PillButton(parent, variant="secondary", font_size=9, padx=12, pady=5,
@@ -581,17 +582,17 @@ class CacheApp(LangMixin):
         r1.pack(fill="x")
         self._T(ttk.Label(r1, style="Sub.TLabel", width=14),
                 "cache.bottom.out_label").pack(side="left")
-        self.e_out = ttk.Entry(r1)
-        self.e_out.pack(side="left", fill="x", expand=True, padx=(8, 8))
-        self._T(PillButton(r1, variant="secondary", font_size=9,
-                           padx=12, pady=5, command=self.on_pick_out),
-                "common.browse").pack(side="left", padx=(0, 8))
-        # 打开目录：用系统文件管理器打开「保存到」目录（失败时回退复制路径）
+        # 右侧按钮先 pack，避免输入框 expand 时把它们挤窄
         self.b_open = self._T(
             PillButton(r1, variant="secondary", font_size=9,
                        padx=12, pady=5, command=self.on_open_dir),
             "common.open_dir")
-        self.b_open.pack(side="left")
+        self.b_open.pack(side="right")
+        self._T(PillButton(r1, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_pick_out),
+                "common.browse").pack(side="right", padx=(0, 8))
+        self.e_out = ttk.Entry(r1)
+        self.e_out.pack(side="left", fill="x", expand=True, padx=(8, 8))
 
         # 第二行：计数 + 选择操作（左）｜按日期分文件夹 + 主按钮 + 取消（右）
         r2 = ttk.Frame(wrap, style="Panel.TFrame")
