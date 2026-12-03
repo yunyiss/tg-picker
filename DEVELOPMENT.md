@@ -11,23 +11,33 @@
 
 ```
 tg-picker/
-├─ run.cmd                        启动脚本（相对路径调用下面的入口）
-├─ launcher.py                    统一启动入口：模式选择 → 对应模式
-├─ cache_picker.py / tg_picker.py 两个模式（GUI）
-├─ cache_source.py                缓存解密与索引（必须与 _vendor/ 同级）
-├─ i18n.py                        翻译内核
-├─ app_paths.py                   数据目录解析（便携 / 用户目录）
-├─ firstrun.py                    首次启动的数据位置选择
-├─ ui_kit.py / ui_lang.py / ui_style.py   共享工具、语言机制与样式构造
+├─ run.cmd                        启动脚本（相对路径调用根入口）
+├─ launcher.py                    根入口薄壳（→ tgp.ui.launcher）
+├─ tgp/
+│  ├─ paths.py                    资源根（locales / _vendor / 程序目录）
+│  ├─ app_paths.py                数据目录解析（便携 / 用户目录）
+│  ├─ i18n.py                     翻译内核
+│  ├─ ui_kit.py                   无 Tk 的共享工具与几何常量
+│  ├─ core/
+│  │  ├─ cache_source.py          缓存解密/索引/缩略图/保存
+│  │  ├─ cache_service.py         缓存服务层（扫描/清理/配置）
+│  │  └─ online_core.py           API 核心（Worker/Prompter/命名/代理）
+│  └─ ui/
+│     ├─ lang.py                  语言机制（LangMixin）
+│     ├─ style.py                 共用色板与 ttk 样式
+│     ├─ firstrun.py              首次数据位置选择
+│     ├─ launcher.py              模式选择
+│     ├─ cache_app.py             本地缓存模式 GUI
+│     └─ online_app.py            API 模式 GUI
 ├─ locales/                       语言资源（zh.json / en.json）
 ├─ _vendor/tg_scoop/              解密内核（上游原样副本）
 ├─ tests/                         pytest 测试
-└─ pyproject.toml / requirements*.txt
+└─ packaging/ / pyproject.toml / requirements*.txt
 ```
 
-> 说明：本项目**刻意保持扁平布局**（入口脚本 + 模块），没有 `src/` 包。
-> 原因是 `cache_source.py` 靠同级 `_vendor/` 定位解密内核、`i18n.py` 靠
-> `HERE/locales` 定位资源、`.cmd` 靠 `%~dp0` 调用入口——搬进包会同时破坏这几处。
+> 说明：代码采用 `tgp/` 包分层，根目录只留入口、资源、测试、打包与文档。
+> 只读资源（`locales` / `_vendor`）与程序目录统一由 `tgp/paths.py` 解析，
+> 不再依赖各模块的 `Path(__file__)` 相对层级，因此模块可以自由分层。
 
 ---
 
@@ -35,16 +45,20 @@ tg-picker/
 
 | 文件 | 作用 |
 |---|---|
-| `cache_source.py` | 缓存解密与读取（TDEF、索引、缩略图缓存、抽帧、输出格式过滤） |
-| `launcher.py` | **统一启动入口**：先展示模式选择界面，再进入对应模式 |
-| `cache_picker.py` | **本地缓存模式** GUI（方法①） |
-| `tg_picker.py` | **API 模式** GUI（方法②，Telethon） |
-| `i18n.py` | 国际化内核：载入语言资源、`t(key)` 取词、切换语言并通知界面刷新 |
-| `ui_kit.py` | 与界面无关的通用工具（`human_size` / `unique_path` / 配置读写 / 硬件检测、并发档位推荐与低配钳制）与共享常量 |
-| `ui_lang.py` | 语言切换的界面机制（`LangMixin`）＋两模式逐字相同的界面骨架方法，三个界面共用 |
-| `ui_style.py` | 共用色板 + ttk 样式构造：`register_common()`（容器/文字色阶/按钮/输入/复选）、`register_progressbar()`、分段按钮；差异项（滚动条配色）由各界面自定 |
-| `app_paths.py` | 「数据目录」解析：便携（程序旁 `data/`）/ 用户目录，跨平台；供所有运行时产物定位 |
-| `firstrun.py` | 首次启动的数据存放位置选择对话框（便携 / 用户目录） |
+| `tgp/core/cache_source.py` | 缓存解密与读取（TDEF、索引、缩略图缓存、抽帧、输出格式过滤） |
+| `tgp/core/cache_service.py` | 缓存服务层：路径常量、`load_cache()`、清理缓存、配置读写 |
+| `tgp/core/online_core.py` | API 核心：媒体识别/命名/代理、`Worker`/`Prompter`、会话权限收紧 |
+| `launcher.py` | 根入口薄壳：调用 `tgp.ui.launcher.main()` |
+| `tgp/ui/launcher.py` | **统一启动入口**：先展示模式选择界面，再进入对应模式 |
+| `tgp/ui/cache_app.py` | **本地缓存模式** GUI（方法①） |
+| `tgp/ui/online_app.py` | **API 模式** GUI（方法②，Telethon） |
+| `tgp/i18n.py` | 国际化内核：载入语言资源、`t(key)` 取词、切换语言并通知界面刷新 |
+| `tgp/ui_kit.py` | 与界面无关的通用工具（`human_size` / `unique_path` / 配置读写 / 硬件检测、并发档位推荐与低配钳制）与共享常量 |
+| `tgp/ui/lang.py` | 语言切换的界面机制（`LangMixin`）＋两模式逐字相同的界面骨架方法，三个界面共用 |
+| `tgp/ui/style.py` | 共用色板 + ttk 样式构造：`register_common()`（容器/文字色阶/按钮/输入/复选）、`register_progressbar()`、分段按钮；差异项（滚动条配色）由各界面自定 |
+| `tgp/app_paths.py` | 「数据目录」解析：便携（程序旁 `data/`）/ 用户目录，跨平台；供所有运行时产物定位 |
+| `tgp/paths.py` | 只读资源根与程序目录解析（源码 / PyInstaller 冻结统一） |
+| `tgp/ui/firstrun.py` | 首次启动的数据存放位置选择对话框（便携 / 用户目录） |
 | `locales/zh.json`、`locales/en.json` | 语言资源文件（中文 / 英文，键集合一致） |
 | `_vendor/tg_scoop/` | 解密内核（上游 tg-scoop 原样副本，MIT，含 LICENSE） |
 | `run.cmd` | 启动脚本（调用 `launcher.py`） |
@@ -158,7 +172,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: 跳过需要显示器的 GUI 用例
 .venv\Scripts\python.exe -m pytest -m gui            :: 只跑 GUI 用例
 .venv\Scripts\python.exe -m ruff check .             :: 静态检查
-.venv\Scripts\python.exe -m mypy                     :: 类型检查（6 个纯逻辑模块）
+.venv\Scripts\python.exe -m mypy                     :: 类型检查（8 个纯逻辑模块）
 ```
 
 > 调试时也可直接 **`python launcher.py`**：从终端启动会保留控制台输出；只有用 `run.cmd`（`pythonw`）
@@ -169,6 +183,8 @@ python -m venv .venv
 | `tests/test_i18n.py` | 两份资源键一致、占位符一致、源码键全覆盖、切换行为；英文模式遍历界面确认无中文残留 | 无 tdata；最后两项需显示器 |
 | `tests/test_cache_source.py` | 定位解密内核、派生 LocalKey、枚举/解密/嗅探/缩略图、索引读写与失效、tdata 只读 | 需真实 tdata |
 | `tests/test_cache_picker_logic.py` | 读取缓存、输出类型过滤、保存（含重名不覆盖）、按日期分目录、单条导出、清理缓存（只删缓存产物）、索引复用率 | 需真实 tdata |
+| `tests/test_online_core.py` | API 核心无 Tk 导入、代理/命名等纯工具函数 | 无 |
+| `tests/test_cache_service.py` | 缓存服务无 Tk 导入、可清理产物路径 | 无 |
 | `tests/test_ui_kit.py` | 路径工具（重名加序号、绝不覆盖）；无控制台日志接管；硬件检测与并发档位推荐 | 无 |
 | `tests/test_gui_online.py` | API 模式 GUI：建窗、队列分支、单元格选中、语言切换、验证码回填 | 需显示器（不联网） |
 | `tests/test_gui_cache.py` | 本地缓存模式 GUI：虚拟化渲染、滚动性能、选择操作、语言切换、打开目录（含失败回退） | 需真实 tdata + 显示器 |
@@ -211,7 +227,7 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 ## 八、代码风格
 
 - `ruff` 只启用确定性检查（`E/F/I/UP/B`，外加圈复杂度 `C90≤15` 与命名 `N`），**不做**格式化重排；`_vendor/` 不参与检查。
-- `mypy` 只覆盖**纯逻辑**模块（`cache_source` 与共享叶子模块 `ui_kit` / `ui_lang` / `ui_style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
+- `mypy` 只覆盖**纯逻辑**模块（`cache_source`、`cache_service`、`online_core` 与共享叶子模块 `ui_kit` / `ui_lang` / `ui_style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
 - 换行符由 `.gitattributes` 约束：源码与配置 LF、`.cmd`/`.bat` 为 CRLF。
   若在引入这些约定之前克隆过仓库，执行一次归一即可：
 

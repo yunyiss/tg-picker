@@ -12,25 +12,35 @@
 
 ```
 tg-picker/
-├─ run.cmd                        launcher (calls the entry point below by relative path)
-├─ launcher.py                    unified launcher: mode selection → chosen mode
-├─ cache_picker.py / tg_picker.py the two modes (GUI)
-├─ cache_source.py                cache decryption and indexing (must stay next to _vendor/)
-├─ i18n.py                        translation core
-├─ app_paths.py                    data-directory resolution (portable / user directory)
-├─ firstrun.py                     first-run data-location chooser
-├─ ui_kit.py / ui_lang.py / ui_style.py   shared helpers, language mechanism, style builders
+├─ run.cmd                        launcher (calls the root entry point)
+├─ launcher.py                    thin root entry (→ tgp.ui.launcher)
+├─ tgp/
+│  ├─ paths.py                    resource roots (locales / _vendor / program dir)
+│  ├─ app_paths.py                data-directory resolution (portable / user directory)
+│  ├─ i18n.py                     translation core
+│  ├─ ui_kit.py                   Tk-free shared helpers and geometry constants
+│  ├─ core/
+│  │  ├─ cache_source.py          cache decryption/index/thumbnails/saving
+│  │  ├─ cache_service.py         cache service layer (scan/clean/config)
+│  │  └─ online_core.py           API core (Worker/Prompter/naming/proxy)
+│  └─ ui/
+│     ├─ lang.py                  language mechanism (LangMixin)
+│     ├─ style.py                 shared palette and ttk styles
+│     ├─ firstrun.py              first-run data-location chooser
+│     ├─ launcher.py              mode selection
+│     ├─ cache_app.py             local cache mode GUI
+│     └─ online_app.py            API mode GUI
 ├─ locales/                       language resources (zh.json / en.json)
 ├─ _vendor/tg_scoop/              decryption core (verbatim upstream copy)
 ├─ tests/                         pytest suite
-└─ pyproject.toml / requirements*.txt
+└─ packaging/ / pyproject.toml / requirements*.txt
 ```
 
-> The project deliberately keeps a **flat layout** (entry scripts + modules) with no
-> `src/` package: `cache_source.py` locates the decryption core via a sibling
-> `_vendor/`, `i18n.py` locates resources via `HERE/locales`, and the `.cmd` launcher
-> invokes the entry point via `%~dp0`. Moving modules into a package would break all
-> three at once.
+> The code is organised as a `tgp/` package; the repository root only keeps the
+> entry point, resources, tests, packaging and docs. Read-only resources
+> (`locales` / `_vendor`) and the program directory are resolved centrally by
+> `tgp/paths.py`, so modules no longer depend on `Path(__file__)`-relative
+> locations and can be layered freely.
 
 ---
 
@@ -38,16 +48,20 @@ tg-picker/
 
 | File | Purpose |
 |---|---|
-| `cache_source.py` | Cache decryption and reading (TDEF, index, thumbnail cache, frame extraction, output-format filter) |
-| `launcher.py` | **Unified launcher**: shows the mode-selection screen, then enters the chosen mode |
-| `cache_picker.py` | **Local cache mode** GUI (method ①) |
-| `tg_picker.py` | **API mode** GUI (method ②, Telethon) |
-| `i18n.py` | Internationalization core: loads language resources, `t(key)` lookups, switches language and notifies the UI to refresh |
-| `ui_kit.py` | GUI-independent helpers (`human_size` / `unique_path` / config I/O / hardware detection, concurrency tier recommendation and low-spec clamping) and shared constants |
-| `ui_lang.py` | Language-switching UI mechanism (`LangMixin`) plus the UI-skeleton methods the two modes share verbatim; used by all three screens |
-| `ui_style.py` | Shared palette + ttk style builders: `register_common()` (containers / text scale / buttons / inputs / checkboxes), `register_progressbar()`, segmented buttons; differences (scrollbar colours) are per-screen |
-| `app_paths.py` | "Data directory" resolution: portable (a `data/` folder next to the program) / user directory, cross-platform; locates all runtime artifacts |
-| `firstrun.py` | First-run dialog to choose where data is stored (portable / user directory) |
+| `tgp/core/cache_source.py` | Cache decryption and reading (TDEF, index, thumbnail cache, frame extraction, output-format filter) |
+| `tgp/core/cache_service.py` | Cache service layer: path constants, `load_cache()`, cache cleaning, config I/O |
+| `tgp/core/online_core.py` | API core: media detection/naming/proxy, `Worker`/`Prompter`, session hardening |
+| `launcher.py` | Thin root entry: calls `tgp.ui.launcher.main()` |
+| `tgp/ui/launcher.py` | **Unified launcher**: shows the mode-selection screen, then enters the chosen mode |
+| `tgp/ui/cache_app.py` | **Local cache mode** GUI (method ①) |
+| `tgp/ui/online_app.py` | **API mode** GUI (method ②, Telethon) |
+| `tgp/i18n.py` | Internationalization core: loads language resources, `t(key)` lookups, switches language and notifies the UI to refresh |
+| `tgp/ui_kit.py` | GUI-independent helpers (`human_size` / `unique_path` / config I/O / hardware detection, concurrency tier recommendation and low-spec clamping) and shared constants |
+| `tgp/ui/lang.py` | Language-switching UI mechanism (`LangMixin`) plus the UI-skeleton methods the two modes share verbatim; used by all three screens |
+| `tgp/ui/style.py` | Shared palette + ttk style builders: `register_common()` (containers / text scale / buttons / inputs / checkboxes), `register_progressbar()`, segmented buttons; differences (scrollbar colours) are per-screen |
+| `tgp/app_paths.py` | "Data directory" resolution: portable (a `data/` folder next to the program) / user directory, cross-platform; locates all runtime artifacts |
+| `tgp/paths.py` | Read-only resource roots and program-directory resolution (source / PyInstaller frozen) |
+| `tgp/ui/firstrun.py` | First-run dialog to choose where data is stored (portable / user directory) |
 | `locales/zh.json`, `locales/en.json` | Language resource files (Chinese / English, identical key sets) |
 | `_vendor/tg_scoop/` | Decryption core (verbatim copy of upstream tg-scoop, MIT, LICENSE included) |
 | `run.cmd` | Launcher script (calls `launcher.py`) |
@@ -174,7 +188,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: skip the display-dependent GUI tests
 .venv\Scripts\python.exe -m pytest -m gui            :: GUI tests only
 .venv\Scripts\python.exe -m ruff check .             :: static checks
-.venv\Scripts\python.exe -m mypy                     :: type checks (6 pure-logic modules)
+.venv\Scripts\python.exe -m mypy                     :: type checks (8 pure-logic modules)
 ```
 
 > For debugging you can also run **`python launcher.py`** directly: launching from a terminal keeps
@@ -185,6 +199,8 @@ python -m venv .venv
 | `tests/test_i18n.py` | identical key sets, identical placeholders, every source key has resources, switching behaviour; walks both UIs in English mode to prove no Chinese remains | no tdata; the last two need a display |
 | `tests/test_cache_source.py` | decryptor discovery, LocalKey derivation, enumerate/decrypt/sniff/thumbnail, index round-trip and invalidation, tdata read-only | real tdata |
 | `tests/test_cache_picker_logic.py` | loading the cache, output-type filter, saving (including no-overwrite on name clash), date subfolders, single-item export, cache cleaning (artifacts only), index reuse rate | real tdata |
+| `tests/test_online_core.py` | API core imports without Tk; proxy/naming helpers | none |
+| `tests/test_cache_service.py` | cache service imports without Tk; rebuildable artifact paths | none |
 | `tests/test_ui_kit.py` | path helpers (numeric suffix, never overwrite); console-less log capture; hardware detection and concurrency tier recommendation | none |
 | `tests/test_gui_online.py` | API mode GUI: window build, queue branches, cell selection, language switch, code prompt round-trip | display (no network) |
 | `tests/test_gui_cache.py` | local cache mode GUI: virtualized rendering, scroll performance, selection actions, language switch, open folder (including fallback) | real tdata + display |
@@ -232,7 +248,7 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 
 - `ruff` runs only deterministic checks (`E/F/I/UP/B`, plus McCabe complexity `C90 <= 15` and
   naming `N`) and performs **no** reformatting; `_vendor/` is excluded.
-- `mypy` covers only the **pure-logic** modules (`cache_source` and the shared leaf modules
+- `mypy` covers only the **pure-logic** modules (`cache_source`, `cache_service`, `online_core` and the shared leaf modules
   `ui_kit` / `ui_lang` / `ui_style` / `i18n` / `app_paths`); the two large GUI files are not
   included yet.
 - Line endings are enforced by `.gitattributes`: source and config are LF, `.cmd`/`.bat`
