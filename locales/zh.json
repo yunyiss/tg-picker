@@ -40,6 +40,8 @@
   "common.cancel": "取消",
   "common.cancel_req": "已请求取消…",
   "common.submit": "提交",
+  "common.more_settings": "更多设置",
+  "common.less_settings": "收起设置",
   "common.err_name_conflict": "命名冲突过多，无法为 {name} 找到可用名字",
 
   "kind.image": "图片",
@@ -82,7 +84,9 @@
   "cache.bottom.save_none": "保存选中",
   "cache.bottom.save_n": "保存选中（{n}）",
 
-  "cache.empty_hint": "暂无内容 · 点「开始扫描」读取本机缓存",
+  "cache.empty_title": "还没有可挑选的内容",
+  "cache.empty_desc": "点「开始扫描」，从本机 Telegram 缓存读取图片和视频",
+  "cache.empty_action": "开始扫描",
   "cache.status.default": "缩略图已载入 {n}　·　单击选中，Shift+单击连选，双击保存",
   "cache.status.load_done": "读取完成：媒体 {ok} 个{reused}　·　跳过 {skipped}　·　失败 {failed}　·　耗时 {elapsed}s",
   "cache.status.reused": "（复用 {n}）",
@@ -144,7 +148,11 @@
   "online.log.show": "显示日志",
   "online.log.hide": "收起日志",
 
-  "online.empty_hint": "暂无内容 · 填写群/频道后点「加载媒体」",
+  "online.empty_title": "还没有加载内容",
+  "online.empty_desc_guest": "先登录，再输入群组或频道",
+  "online.empty_desc_ready": "输入群组或频道后点「加载媒体」",
+  "online.empty_action_login": "去登录",
+  "online.empty_action_load": "去加载",
   "online.status.loaded": "加载 {n} 个媒体，缩略图生成中…",
   "online.status.thumbs": "缩略图 {done}/{total}",
   "online.status.ready_hint": "就绪：单击选中，Shift+单击连选，双击保存，然后点「保存选中」",

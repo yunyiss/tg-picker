@@ -144,6 +144,11 @@ def register_common(st: ttk.Style) -> None:
     st.configure("BarStatus.TLabel", background=BAR, foreground=SUB, font=(FONT, 8))
     # 网格区空状态提示（底为内容区 BG，故不随 PANEL）
     st.configure("Empty.TLabel", background=BG, foreground=SUB, font=(FONT, 11))
+    st.configure("Empty.TFrame", background=BG)
+    st.configure("EmptyTitle.TLabel", background=BG, foreground=FG,
+                 font=(FONT, 12, "bold"))
+    st.configure("EmptyDesc.TLabel", background=BG, foreground=SUB,
+                 font=(FONT, 9))
     # 按钮：统一高度，压掉 clam 的立体边框
     st.configure("TButton", font=(FONT, 9), padding=(12, 6),
                  background=BTN, foreground=FG,

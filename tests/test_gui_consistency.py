@@ -94,11 +94,10 @@ def test_action_bar_layout_matches_between_modes(two_apps):
     assert _texts(c_row2, "left") == expect_sel
     assert _texts(o_row2, "left") == expect_sel
 
-    # 视图概览标签：两模式同为 Status.TLabel，且与「已选」同处操作条第 2 行
-    # （空闲时文本为空，故不计入上面的左侧文案序列）
+    # 视图概览：两模式都移到命令栏，不再和选择按钮挤在操作条
     for app in (cache_app, online_app):
         assert str(app.l_overview.cget("style")) == "Status.TLabel"
-        assert app.l_overview.master is app.l_count.master, "概览应与计数同一行"
+        assert app.l_overview.master is app.command_row, "概览应位于命令栏"
 
     # 第 2 行右侧：最右为「取消」，其左为主按钮（强调色的自绘圆角按钮）
     for row in (c_row2, o_row2):
@@ -321,18 +320,36 @@ def test_sidebar_tabs_match(two_apps):
 
 
 @pytest.mark.gui
-def test_empty_hint_matches(two_apps):
-    """空状态提示：两模式都存在、同为 Empty.TLabel、居中显示；有内容即隐藏。"""
+def test_empty_state_matches(two_apps):
+    """空状态：两模式都是带图标/说明/主按钮的组件，并有真实动作。"""
     cache_app, online_app = two_apps
     for app in (cache_app, online_app):
-        assert str(app.l_empty.cget("style")) == "Empty.TLabel"
-        assert app.l_empty.winfo_manager() == "place", "无内容时应显示空态提示"
+        assert str(app.l_empty.cget("style")) == "Empty.TFrame"
+        assert app.l_empty.winfo_manager() == "place", "无内容时应显示空态"
+        assert app.l_empty.action_button.cget("text"), "空状态必须有主按钮"
+    assert cache_app.l_empty.action_button.cget("text") == i18n.t("cache.empty_action")
+    assert online_app.l_empty.action_button.cget("text") == i18n.t(
+        "online.empty_action_login")
     cache_app.items.append(object())
     cache_app._update_empty_hint()
-    assert cache_app.l_empty.winfo_manager() == "", "有内容后应隐藏空态提示"
+    assert cache_app.l_empty.winfo_manager() == "", "有内容后应隐藏空态"
     cache_app.items.pop()
     cache_app._update_empty_hint()
     assert cache_app.l_empty.winfo_manager() == "place"
+
+
+@pytest.mark.gui
+def test_more_settings_collapsed_by_default(two_apps):
+    """高级项默认收起：点击「更多设置」后才展开。"""
+    cache_app, online_app = two_apps
+    for app in (cache_app, online_app):
+        assert app.more_frame.winfo_manager() == "", "更多设置默认应收起"
+        assert app.b_more_settings.cget("text") == i18n.t("common.more_settings")
+        app.b_more_settings.invoke()
+    cache_app.root.update()
+    for app in (cache_app, online_app):
+        assert app.more_frame.winfo_manager() == "pack", "点击后应展开"
+        assert app.b_more_settings.cget("text") == i18n.t("common.less_settings")
 
 
 @pytest.mark.gui

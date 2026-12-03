@@ -353,6 +353,44 @@ def test_online_proxy_row_is_compact(tk_root):
 
 
 @pytest.mark.gui
+@pytest.mark.gui
+def test_log_drawer_hides_completely_when_collapsed(tk_root):
+    """日志收起时把手与正文都要消失，不能留下黑边。"""
+    app = tp.App(tk_root)
+    assert app.shell.logbar.winfo_manager() == ""
+    assert app._log_body.winfo_manager() == ""
+    assert app._log_grip.winfo_manager() == ""
+    app._toggle_log()
+    tk_root.update()
+    assert app.shell.logbar.winfo_manager() == "pack"
+    assert app._log_body.winfo_manager() == "pack"
+    assert app._log_grip.winfo_manager() == "pack"
+    app._toggle_log()
+    tk_root.update()
+    assert app.shell.logbar.winfo_manager() == "", "收起后整条日志栏都应移除"
+    assert app._log_body.winfo_manager() == ""
+    assert app._log_grip.winfo_manager() == ""
+    app._on_close()
+
+
+@pytest.mark.gui
+def test_log_drawer_can_be_dragged_taller_and_collapsed(tk_root):
+    """手动拖拽：向上变大，拖到底直接收起。"""
+    from types import SimpleNamespace
+    app = tp.App(tk_root)
+    app._toggle_log()
+    tk_root.update()
+    start = int(app.txt.cget("height"))
+    line = app._log_line_px()
+    app._log_drag_start(SimpleNamespace(y_root=600))
+    app._log_drag_move(SimpleNamespace(y_root=600 - line * 3))
+    assert int(app.txt.cget("height")) == start + 3, "向上拖应增加行数"
+    app._log_drag_move(SimpleNamespace(y_root=6000))
+    assert app._log_body.winfo_manager() == "", "拖到底应直接收起"
+    assert app.shell.logbar.winfo_manager() == "", "拖到底应整条移除"
+    app._on_close()
+
+
 def test_online_login_button_on_credentials_row(tk_root):
     """登录按钮与登录状态应与手机号（凭据行）同一行。"""
     app = tp.App(tk_root)

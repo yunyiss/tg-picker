@@ -29,9 +29,9 @@ from tkinter import ttk
 from tgp import app_paths, i18n, ui_kit
 from tgp.i18n import t
 from tgp.ui import style as ui_style
+from tgp.ui.dpi import apply_default_geometry, scale
 from tgp.ui.icons import make_icon
 from tgp.ui.lang import LangMixin
-from tgp.ui.shell import apply_default_geometry, scale
 from tgp.ui.style import ACCENT, BG, CARD, CARD_HOVER, FG, SUB
 from tgp.ui.widgets import PillButton
 from tgp.ui_kit import FONT

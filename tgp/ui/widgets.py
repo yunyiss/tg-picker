@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import ttk
 
+from tgp.ui.dpi import scale
+from tgp.ui.icons import draw_icon, make_icon
 from tgp.ui.style import (
     ACCENT,
     ACCENT_DIM,
     ACCENT_HOVER,
+    BG,
     BTN,
     FG,
     MUTED,
@@ -184,3 +188,78 @@ class PillButton(tk.Canvas):
         self._label = self.create_text(
             w // 2, h // 2, text=self._text, fill=fg, font=self._font,
             anchor="center")
+
+
+class RailButton(tk.Canvas):
+    """图标栏里的单个线性图标按钮。
+
+    与 ``PillButton`` 的区别：这里不画文字，而是用 ``icons.draw_icon`` 画同一套
+    描边图标；选中 / 悬停只改变底色与图标颜色。
+    """
+
+    def __init__(self, master, *, icon: str, command, size: int = 34) -> None:
+        self._px = scale(master, size)
+        super().__init__(master, width=self._px, height=self._px, bg=RAIL,
+                         highlightthickness=0, bd=0, takefocus=1)
+        self._icon = icon
+        self._command = command
+        self._active = False
+        self._hover = False
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Button-1>", lambda _e: self.invoke())
+        self.bind("<Return>", lambda _e: self.invoke())
+        self.bind("<space>", lambda _e: self.invoke())
+        self._redraw()
+
+    def invoke(self) -> None:
+        if self._command is not None:
+            self._command()
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        self._redraw()
+
+    def _set_hover(self, hover: bool) -> None:
+        self._hover = hover
+        self._redraw()
+
+    def _redraw(self) -> None:
+        bg = "#2b2d36" if self._active else ("#1b1d24" if self._hover else RAIL)
+        super().configure(bg=bg, cursor="hand2")
+        self.delete("all")
+        radius = max(4, self._px // 4)
+        self.create_polygon(
+            *rounded_pts(0, 0, self._px, self._px, radius),
+            fill=bg, outline=SEP if self._active else "", width=1,
+            smooth=False)
+        draw_icon(self, self._icon, self._px,
+                  color=FG if self._active else SUB, bg=bg)
+
+
+class EmptyState(ttk.Frame):
+    """网格为空时居中的引导组件：图标 + 标题 + 说明 + 真实主按钮。"""
+
+    def __init__(self, master, *, icon: str, title: str, desc: str,
+                 action: str, command, wraplength: int = 320) -> None:
+        super().__init__(master, style="Empty.TFrame")
+        make_icon(self, icon, size=38, bg=BG, color=SUB).pack(pady=(0, 12))
+        self.title_label = ttk.Label(self, text=title, style="EmptyTitle.TLabel")
+        self.title_label.pack()
+        self.desc_label = ttk.Label(
+            self, text=desc, style="EmptyDesc.TLabel",
+            wraplength=scale(self, wraplength), justify="center")
+        self.desc_label.pack(pady=(8, 0))
+        self.action_button = PillButton(
+            self, text=action, variant="primary", font_size=10,
+            command=command)
+        self.action_button.pack(pady=(18, 0))
+
+    def set_text(self, *, title: str | None = None, desc: str | None = None,
+                 action: str | None = None) -> None:
+        if title is not None:
+            self.title_label.configure(text=title)
+        if desc is not None:
+            self.desc_label.configure(text=desc)
+        if action is not None:
+            self.action_button.configure(text=action)

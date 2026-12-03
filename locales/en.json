@@ -40,6 +40,8 @@
   "common.cancel": "Cancel",
   "common.cancel_req": "Cancellation requested…",
   "common.submit": "Submit",
+  "common.more_settings": "More settings",
+  "common.less_settings": "Hide settings",
   "common.err_name_conflict": "Too many name conflicts; no free name available for {name}",
 
   "kind.image": "Images",
@@ -82,7 +84,9 @@
   "cache.bottom.save_none": "Save selected",
   "cache.bottom.save_n": "Save selected ({n})",
 
-  "cache.empty_hint": "Nothing here yet · click \"Start scan\" to read the local cache",
+  "cache.empty_title": "Nothing to pick yet",
+  "cache.empty_desc": "Click \"Start scan\" to read images and videos from the local Telegram cache",
+  "cache.empty_action": "Start scan",
   "cache.status.default": "Thumbnails loaded {n} · click to select, Shift+click for range, double-click to save",
   "cache.status.load_done": "Loaded {ok} media{reused} · skipped {skipped} · failed {failed} · {elapsed}s",
   "cache.status.reused": " ({n} reused)",
@@ -144,7 +148,11 @@
   "online.log.show": "Show log",
   "online.log.hide": "Hide log",
 
-  "online.empty_hint": "Nothing here yet · enter a group/channel and click \"Load media\"",
+  "online.empty_title": "Nothing loaded yet",
+  "online.empty_desc_guest": "Sign in first, then enter a group or channel",
+  "online.empty_desc_ready": "Enter a group or channel, then click \"Load media\"",
+  "online.empty_action_login": "Go to sign-in",
+  "online.empty_action_load": "Go to load",
   "online.status.loaded": "Loaded {n} media, generating thumbnails…",
   "online.status.thumbs": "Thumbnails {done}/{total}",
   "online.status.ready_hint": "Ready: click to select, Shift+click for range, double-click to save, then click \"Save selected\"",

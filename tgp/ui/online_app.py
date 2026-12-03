@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import queue
 import tkinter as tk
+import tkinter.font as tkfont
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -39,6 +40,7 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
+from tgp.ui.dpi import scale
 from tgp.ui.lang import LangMixin
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (
@@ -55,7 +57,7 @@ from tgp.ui.style import (
     SUB,
 )
 from tgp.ui.virtual_grid import VirtualThumbGrid
-from tgp.ui.widgets import PillButton
+from tgp.ui.widgets import EmptyState, PillButton
 from tgp.ui_kit import (  # noqa: F401 - CORNER/IMG_BOX/TAG_* 由一致性测试直接读取
     CARD_H,
     CARD_W,
@@ -138,8 +140,8 @@ class App(LangMixin):
             ("online.tab.login", self._build_login),
             ("online.tab.load", self._build_chat),
         ])
-        self.shell.add_rail_item("◉", 0)     # 登录
-        self.shell.add_rail_item("☰", 1)     # 选择聊天与筛选
+        self.shell.add_rail_item("user", 0)     # 登录
+        self.shell.add_rail_item("list", 1)     # 选择聊天与筛选
         self._build_commandbar(self.shell.commandbar)
         self._build_actions(self.shell.actionbar)
         self._build_log(self.shell)
@@ -196,6 +198,8 @@ class App(LangMixin):
         """
         self.update_count()                       # 「已选 N 个」+「保存选中（n）」
         self._sync_log_button()                    # 日志抽屉按钮
+        self._sync_more_button()                   # 「更多设置 / 收起设置」
+        self._sync_empty_state()                   # 空状态标题与动作
         self.l_login.configure(text=self._login_text())
         self._render_prompt()                      # 待填写的验证码/密码提示
         for it in self.items:                      # 单元格的「视频」角标 / "无预览"占位
@@ -259,15 +263,21 @@ class App(LangMixin):
         self.l_login = ttk.Label(creds, text=self._login_text(), style="Status.TLabel")
         self.l_login.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
 
-        # 代理：独立一行，短输入框 + 小字提示
-        proxy = ttk.Frame(f, style="Panel.TFrame")
-        proxy.pack(fill="x", pady=(12, 0))
-        self._T(ttk.Label(proxy, style="Sub.TLabel"),
+        # 代理属于高级项，收进「更多设置」，不占登录首屏
+        self._more_open = False
+        self.b_more_settings = PillButton(
+            f, variant="ghost", font_size=9, padx=10, pady=5,
+            command=self._toggle_more)
+        self.b_more_settings.pack(anchor="w", pady=(12, 0))
+        self.more_frame = ttk.Frame(f, style="Panel.TFrame")
+        self._T(ttk.Label(self.more_frame, style="Sub.TLabel"),
                 "online.login.proxy").pack(anchor="w")
-        self.e_proxy = ttk.Entry(proxy, width=26)
+        self.e_proxy = ttk.Entry(self.more_frame, width=26)
         self.e_proxy.pack(fill="x", pady=(4, 4))
-        self._T(ttk.Label(proxy, style="Hint.TLabel", wraplength=250,
-                          justify="left"), "online.login.proxy_hint").pack(anchor="w")
+        self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
+                          justify="left"),
+                "online.login.proxy_hint").pack(anchor="w")
+        self._sync_more_button()
 
         # 验证码/密码输入行（默认隐藏，收到后台请求时显示）
         self.pf = ttk.Frame(parent, style="Panel.TFrame")
@@ -283,6 +293,18 @@ class App(LangMixin):
         self.pf.columnconfigure(1, weight=1)
         self.e_prompt.bind("<Return>", lambda e: self.on_prompt_submit())
         self.prompt_kind = None
+
+    def _toggle_more(self) -> None:
+        self._more_open = not self._more_open
+        if self._more_open:
+            self.more_frame.pack(fill="x", pady=(8, 0))
+        else:
+            self.more_frame.pack_forget()
+        self._sync_more_button()
+
+    def _sync_more_button(self) -> None:
+        key = "common.less_settings" if self._more_open else "common.more_settings"
+        self.b_more_settings.configure(text=t(key))
 
     def _build_chat(self, parent) -> None:
         """群 / 频道与加载选项：同样纵向排布在侧栏。"""
@@ -364,17 +386,31 @@ class App(LangMixin):
             cell_for=self._cell_for,
         )
 
-        # 空状态：无内容时在网格区居中显示的内联提示（与缓存模式同一风格）
-        self.l_empty = self._T(
-            ttk.Label(self.canvas, style="Empty.TLabel", justify="center"),
-            "online.empty_hint")
+        # 空状态：图标 + 说明 + 真实主按钮（登录前 / 登录后文案不同）
+        self.l_empty = EmptyState(
+            self.canvas, icon="user",
+            title=t("online.empty_title"), desc="", action="",
+            command=self._empty_action)
+        self._sync_empty_state()
         self._empty_shown = False
         self._update_empty_hint()
 
+    def _empty_action(self) -> None:
+        """空状态主按钮：未登录去「登录」页，已登录去「加载」页。"""
+        self.shell.select_tab(1 if self.logged_in else 0)
+
+    def _sync_empty_state(self) -> None:
+        if self.logged_in:
+            desc, action = t("online.empty_desc_ready"), t("online.empty_action_load")
+        else:
+            desc, action = t("online.empty_desc_guest"), t("online.empty_action_login")
+        self.l_empty.set_text(title=t("online.empty_title"), desc=desc, action=action)
+
     def _build_commandbar(self, parent) -> None:
-        """命令栏：日志抽屉开关 + 操作提示。"""
+        """命令栏：日志开关 + 视图概览 + 操作提示。"""
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x")
+        self.command_row = row
         self._log_open = False
         self.b_log = PillButton(row, variant="secondary", font_size=9,
                                 padx=12, pady=5, command=self._toggle_log)
@@ -382,14 +418,29 @@ class App(LangMixin):
         self._sync_log_button()
         self._T(ttk.Label(row, style="Hint.TLabel"),
                 "online.grid_hint").pack(side="right")
+        self.l_overview = ttk.Label(row, text="", style="Status.TLabel", anchor="e")
+        self.l_overview.pack(side="right", padx=(12, 12))
 
     def _toggle_log(self) -> None:
         """展开 / 收起日志抽屉。"""
-        self._log_open = not self._log_open
-        if self._log_open:
-            self._log_body.pack(fill="x", pady=(4, 0))
+        self._set_log_open(not self._log_open)
+
+    def _set_log_open(self, open_: bool) -> None:
+        """整条日志栏一起隐藏/显示：收起时不留下任何黑边或滚动条残影。"""
+        self._log_open = open_
+        if open_:
+            pad_x = scale(self.root, 18)
+            self._log_grip.pack(fill="x", padx=pad_x, pady=(scale(self.root, 4), 0))
+            self._log_body.pack(fill="both", expand=True, padx=pad_x,
+                                pady=(0, scale(self.root, 4)))
+            self.txt.configure(height=self._log_lines)
+            # 整条日志栏重新 pack 到操作条上方；只隐藏子控件时 ttk.Frame 会保留
+            # 上一次的高度，导致收起后仍留一条黑带。
+            self.shell.logbar.pack(side="bottom", fill="x")
         else:
+            self._log_grip.pack_forget()
             self._log_body.pack_forget()
+            self.shell.logbar.pack_forget()
         self._sync_log_button()
 
     def _sync_log_button(self) -> None:
@@ -428,10 +479,6 @@ class App(LangMixin):
         self.l_count = ttk.Label(r2, text=t("common.count_none"),
                                  style="Count.TLabel")
         self.l_count.pack(side="left", padx=(0, 10))
-        # 视图概览（缩略图数量）：紧挨「已选」并排。不设固定宽度，避免高 DPI 下
-        # 字符变宽把右侧按钮挤出可视区。
-        self.l_overview = ttk.Label(r2, text="", style="Status.TLabel", anchor="w")
-        self.l_overview.pack(side="left", padx=(0, 10))
         self._T(PillButton(r2, variant="secondary", font_size=9,
                            padx=12, pady=5, command=lambda: self.set_all(True)),
                 "common.select_all").pack(side="left", padx=(0, 6))
@@ -456,17 +503,78 @@ class App(LangMixin):
         self._pb_visible = True
 
     def _build_log(self, shell) -> None:
-        """日志抽屉：默认收起，只占命令栏一个按钮；展开后才占用网格下方的空间。"""
-        shell.logbar.pack(side="bottom", fill="x")
+        """可拖拽的日志抽屉：默认完全收起，展开后可拖高/拖回收起。"""
+        self._log_lines = 4          # 记住上次展开的行数
+        self._log_drag_y: int | None = None
+        self._log_drag_lines = self._log_lines
+        self._grip_hover = False
+
+        # 收起时不 pack logbar（不是只隐藏子控件），否则会留下一条黑带。
+        # 顶部的拖拽把手
+        self._log_grip = tk.Canvas(
+            shell.logbar, height=scale(self.root, 10), bg=BAR,
+            highlightthickness=0, bd=0, cursor="sb_v_double_arrow")
+        self._log_grip.bind("<Configure>", lambda _e: self._draw_log_grip())
+        self._log_grip.bind("<Enter>", lambda _e: self._set_grip_hover(True))
+        self._log_grip.bind("<Leave>", lambda _e: self._set_grip_hover(False))
+        self._log_grip.bind("<Button-1>", self._log_drag_start)
+        self._log_grip.bind("<B1-Motion>", self._log_drag_move)
+        self._log_grip.bind("<ButtonRelease-1>", self._log_drag_end)
+
         self._log_body = ttk.Frame(shell.logbar, style="Bar.TFrame")
-        # 日志区只占必要高度（4 行，可滚动）——把纵向空间尽量让给缩略图网格
-        self.txt = tk.Text(self._log_body, height=4, bg=BAR, fg=SUB,
+        # 日志区默认 4 行，可滚动；拖拽把手可把它拉高
+        self.txt = tk.Text(self._log_body, height=self._log_lines, bg=BAR, fg=SUB,
                            insertbackground=FG, relief="flat",
                            font=("Consolas", 9), wrap="none")
         sb = ttk.Scrollbar(self._log_body, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set, state="disabled")
         self.txt.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        self._sync_log_button()
+
+    def _set_grip_hover(self, hover: bool) -> None:
+        self._grip_hover = hover
+        self._draw_log_grip()
+
+    def _draw_log_grip(self) -> None:
+        c = self._log_grip
+        w, h = c.winfo_width(), c.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        c.delete("all")
+        half = scale(self.root, 22)
+        color = FG if self._grip_hover else SUB
+        c.create_line(w // 2 - half, h // 2, w // 2 + half, h // 2,
+                      fill=color, width=3, capstyle="round")
+
+    def _log_line_px(self) -> int:
+        font = tkfont.Font(root=self.root, font=self.txt.cget("font"))
+        return max(1, font.metrics("linespace"))
+
+    def _log_max_lines(self) -> int:
+        """最多拉到窗口高度的约 45%，避免把缩略图区挤没。"""
+        return max(8, int(self.root.winfo_height() * 0.45) // self._log_line_px())
+
+    def _log_drag_start(self, event) -> None:
+        if not self._log_open:
+            return
+        self._log_drag_y = event.y_root
+        self._log_drag_lines = int(self.txt.cget("height"))
+
+    def _log_drag_move(self, event) -> None:
+        if self._log_drag_y is None:
+            return
+        dy = self._log_drag_y - event.y_root          # 向上拖 = 变高
+        lines = self._log_drag_lines + int(round(dy / self._log_line_px()))
+        if lines <= 2:                                # 拖到底 → 直接收起
+            self._log_drag_y = None
+            self._set_log_open(False)
+            return
+        self._log_lines = min(lines, self._log_max_lines())
+        self.txt.configure(height=self._log_lines)
+
+    def _log_drag_end(self, _event) -> None:
+        self._log_drag_y = None
 
     # ---------- 事件 ----------
     def _load_config_into_form(self) -> None:
@@ -949,6 +1057,7 @@ class App(LangMixin):
         self.logged_in = True
         self.who = msg[1] or ""
         self.l_login.configure(text=self._login_text())
+        self._sync_empty_state()               # 空状态改成「去加载」
         harden_session_file()
 
     def _msg_busy(self, msg: tuple) -> None:

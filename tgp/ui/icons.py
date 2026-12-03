@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from tgp.ui.shell import scale
+from tgp.ui.dpi import scale
 from tgp.ui.style import ACCENT, CARD
 
 

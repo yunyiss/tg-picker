@@ -32,39 +32,11 @@ from tkinter import ttk
 
 from tgp.i18n import t
 from tgp.ui import style as ui_style
-from tgp.ui.widgets import PillButton
+from tgp.ui.dpi import apply_default_geometry, dpi_factor, scale  # noqa: F401 - 兼容旧导入
+from tgp.ui.widgets import PillButton, RailButton
 
 RAIL_W = 56              # 图标栏宽度（设计像素）
 SIDEBAR_W = 288          # 展开面板宽度（设计像素）
-
-
-def dpi_factor(root) -> float:
-    """把 Tk 的 ``scaling``（每磅像素数）换算成相对 96 DPI 的缩放倍率。
-
-    高 DPI 下字体按倍率放大，而 Tk 的像素尺寸不会自动跟着变；若窗口与侧栏仍用
-    固定像素，文字就会把输入框和按钮挤爆（实测 150% 缩放下主按钮只剩一个「保」字）。
-    """
-    try:
-        scaling = float(root.tk.call("tk", "scaling"))
-    except Exception:
-        return 1.0
-    return max(1.0, scaling / (96 / 72))
-
-
-def scale(root, value: int) -> int:
-    """按系统缩放把设计像素换算成实际像素。"""
-    return int(round(value * dpi_factor(root)))
-
-
-def apply_default_geometry(root, *, width: int = 1150, height: int = 900,
-                           min_width: int = 1000, min_height: int = 680) -> None:
-    """设置与 DPI 匹配的默认窗口尺寸，并保证不超出屏幕。"""
-    s = dpi_factor(root)
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    w = min(int(width * s), sw - int(60 * s))
-    h = min(int(height * s), sh - int(110 * s))
-    root.geometry(f"{w}x{h}")
-    root.minsize(min(int(min_width * s), w), min(int(min_height * s), h))
 
 
 @dataclass
@@ -139,11 +111,10 @@ class AppShell:
         self._sync_rail()
 
     # ---------- 图标栏 ----------
-    def add_rail_item(self, glyph: str, tab_index: int) -> None:
+    def add_rail_item(self, icon: str, tab_index: int) -> None:
         """在图标栏追加一个分区入口；点击展开面板并切到对应 Tab。"""
-        btn = PillButton(
-            self.rail, text=glyph, variant="rail", font_size=13, bold=False,
-            padx=10, pady=8, command=lambda: self.open_sidebar(tab_index))
+        btn = RailButton(
+            self.rail, icon=icon, command=lambda: self.open_sidebar(tab_index))
         btn.pack(pady=(0, 8))
         self.rail_buttons.append((btn, tab_index))
         self._sync_rail()
@@ -151,8 +122,7 @@ class AppShell:
     def _sync_rail(self) -> None:
         """图标栏选中态：只有收起成图标栏时才有意义。"""
         for btn, idx in self.rail_buttons:
-            active = (not self._sidebar_open) and idx == self.current_tab
-            btn.set_variant("rail_on" if active else "rail")
+            btn.set_active((not self._sidebar_open) and idx == self.current_tab)
 
     # ---------- 收起 / 展开 ----------
     def open_sidebar(self, tab: int | None = None) -> None:
@@ -245,7 +215,8 @@ def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShel
     actionbar.pack(fill="x", side="bottom")
     ttk.Frame(main, style="Sep.TFrame", height=1).pack(fill="x", side="bottom")
 
-    logbar = ttk.Frame(main, style="Bar.TFrame", padding=(18, 6, 18, 6))
+    # 日志栏自身不留内边距：收起时高度必须为 0，否则会留下一条黑边
+    logbar = ttk.Frame(main, style="Bar.TFrame", padding=0)
 
     grid_host = ttk.Frame(main, style="TFrame", padding=(18, 12, 12, 12))
 

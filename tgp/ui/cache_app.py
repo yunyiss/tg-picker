@@ -66,7 +66,7 @@ from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
     SUB,
 )
 from tgp.ui.virtual_grid import VirtualThumbGrid
-from tgp.ui.widgets import PillButton
+from tgp.ui.widgets import EmptyState, PillButton
 from tgp.ui_kit import (  # noqa: F401 - 一致性测试直接读取
     CARD_H,
     CARD_W,
@@ -240,8 +240,8 @@ class CacheApp(LangMixin):
             ("cache.tab.cache", self._build_setup),
             ("cache.tab.filter", self._build_toolbar),
         ])
-        self.shell.add_rail_item("▦", 0)     # 缓存与设置
-        self.shell.add_rail_item("☰", 1)     # 筛选与选择
+        self.shell.add_rail_item("grid", 0)     # 缓存与设置
+        self.shell.add_rail_item("sliders", 1)  # 筛选与选择
         self._build_commandbar(self.shell.commandbar)
         self._build_bottombar(self.shell.actionbar)
         self._build_grid(self.shell.grid_host)
@@ -318,6 +318,10 @@ class CacheApp(LangMixin):
         for cell in self.cell_pool:
             if cell.get("tag_txt") is not None:
                 self._canvas_cfg(cell, "tag_txt", text=t("cell.video_tag"))
+        self._sync_more_button()           # 「更多设置 / 收起设置」
+        self.l_empty.set_text(
+            title=t("cache.empty_title"), desc=t("cache.empty_desc"),
+            action=t("cache.empty_action"))
         self.update_count()                # 计数 + 主按钮 + 视图概览
 
     # ---------- 数据源设置（侧边栏）----------
@@ -339,17 +343,38 @@ class CacheApp(LangMixin):
         self._T(ttk.Label(wrap, style="Sub.TLabel"),
                 "cache.setup.passcode_label").pack(anchor="w")
         self.e_pass = ttk.Entry(wrap, show="*")
-        self.e_pass.pack(fill="x", pady=(4, 12))
+        self.e_pass.pack(fill="x", pady=(4, 6))
+        self._T(ttk.Label(wrap, style="Hint.TLabel", wraplength=250,
+                          justify="left"), "cache.setup.hint").pack(
+            anchor="w", pady=(0, 12))
 
-        # 输出类型（**扫描格式**）——9 个勾选框，默认全勾（与上游一致）。
-        # 未勾选的格式在扫描时被早停跳过，不参与解密/缩略图，也不会出现在网格里。
-        self._T(ttk.Label(wrap, style="Sub.TLabel"),
-                "cache.setup.formats_label").pack(anchor="w")
-        fmt = ttk.Frame(wrap, style="Panel.TFrame")
+        self.b_scan = self._T(
+            PillButton(wrap, variant="primary", command=self.on_load),
+            "cache.setup.scan_btn")
+        self.b_scan.pack(fill="x", pady=(0, 6))
+        self.b_reload = self._T(
+            PillButton(wrap, variant="secondary", font_size=9, padx=12, pady=5,
+                       command=self.on_reload), "cache.setup.rescan_btn")
+        self.b_reload.pack(fill="x")
+
+        # 「更多设置」默认收起：格式、性能档位、清理缓存都不再长期占据首屏
+        self._more_open = False
+        self.b_more_settings = PillButton(
+            wrap, variant="ghost", font_size=9, padx=10, pady=5,
+            command=self._toggle_more)
+        self.b_more_settings.pack(anchor="w", pady=(10, 0))
+        self.more_frame = ttk.Frame(wrap, style="Panel.TFrame")
+        self._build_more_settings(self.more_frame)
+        self._sync_more_button()
+
+    def _build_more_settings(self, parent) -> None:
+        """高级项：扫描格式、性能档位、清理缓存。"""
+        self._T(ttk.Label(parent, style="Sub.TLabel"),
+                "cache.setup.formats_label").pack(anchor="w", pady=(8, 0))
+        fmt = ttk.Frame(parent, style="Panel.TFrame")
         fmt.pack(fill="x", pady=(4, 10))
         # 「全选」框：三态显示（全选 "1" / 半选 "" / 全不选 "0"），随各格式勾选实时同步。
-        # ttk::checkbutton 在 Tk 8.6 不支持三态，故这一个用经典 tk.Checkbutton
-        # （配色与相邻的 ttk 复选框对齐，视觉上保持一致）。
+        # ttk::checkbutton 在 Tk 8.6 不支持三态，故这一个用经典 tk.Checkbutton。
         self.v_all = tk.StringVar(value="1")
         self.cb_all = self._T(
             tk.Checkbutton(fmt, variable=self.v_all, onvalue="1", offvalue="0",
@@ -369,23 +394,32 @@ class CacheApp(LangMixin):
             self.v_formats[ext] = var
             var.trace_add("write", self._sync_all_state)   # 单个变更 → 同步全选框
 
-        self.b_scan = self._T(
-            PillButton(wrap, variant="primary", command=self.on_load),
-            "cache.setup.scan_btn")
-        self.b_scan.pack(fill="x", pady=(0, 6))
-        r2 = ttk.Frame(wrap, style="Panel.TFrame")
-        r2.pack(fill="x")
-        self.b_reload = self._T(
-            PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
-                       command=self.on_reload), "cache.setup.rescan_btn")
-        self.b_reload.pack(side="left", fill="x", expand=True)
+        # 性能档位：控制后台缩略图工作线程数
+        self._T(ttk.Label(parent, style="Sub.TLabel"),
+                "cache.toolbar.gear_label").pack(anchor="w")
+        self.v_gear = tk.StringVar(value="balanced")
+        self.cb_gear = ttk.Combobox(parent, state="readonly",
+                                    values=self._gear_labels())
+        self.cb_gear.set(self._gear_label("balanced"))
+        self.cb_gear.pack(fill="x", pady=(4, 10))
+        self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
+
         self.b_clean = self._T(
-            PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
+            PillButton(parent, variant="secondary", font_size=9, padx=12, pady=5,
                        command=self.on_clean_cache), "cache.setup.clean_btn")
-        self.b_clean.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        self._T(ttk.Label(wrap, style="Hint.TLabel", wraplength=250,
-                          justify="left"), "cache.setup.hint").pack(
-            anchor="w", pady=(8, 0))
+        self.b_clean.pack(fill="x")
+
+    def _toggle_more(self) -> None:
+        self._more_open = not self._more_open
+        if self._more_open:
+            self.more_frame.pack(fill="x", pady=(8, 0))
+        else:
+            self.more_frame.pack_forget()
+        self._sync_more_button()
+
+    def _sync_more_button(self) -> None:
+        key = "common.less_settings" if self._more_open else "common.more_settings"
+        self.b_more_settings.configure(text=t(key))
 
     # ---------- 筛选栏（侧边栏）----------
     def _build_toolbar(self, parent) -> None:
@@ -420,26 +454,19 @@ class CacheApp(LangMixin):
         self.cb_sort.grid(row=1, column=1, sticky="we", padx=(8, 0), pady=3)
         self.cb_sort.bind("<<ComboboxSelected>>", lambda e: self.on_sort_change())
 
-        # 性能档位：下拉，控制后台缩略图工作线程数（内部键 conservative/balanced/turbo）
-        self._T(ttk.Label(grid, style="Sub.TLabel"),
-                "cache.toolbar.gear_label").grid(
-            row=2, column=0, sticky="w", pady=3)
-        self.v_gear = tk.StringVar(value="balanced")
-        self.cb_gear = ttk.Combobox(grid, state="readonly",
-                                    values=self._gear_labels())
-        self.cb_gear.set(self._gear_label("balanced"))
-        self.cb_gear.grid(row=2, column=1, sticky="we", padx=(8, 0), pady=3)
-        self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
-
-    # ---------- 命令栏（搜索）----------
+    # ---------- 命令栏（搜索 + 视图概览）----------
     def _build_commandbar(self, parent) -> None:
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x")
+        self.command_row = row
         self._T(ttk.Label(row, style="Sub.TLabel"),
                 "cache.toolbar.search_label").pack(side="left")
         self._T(PillButton(row, variant="ghost", font_size=9,
                            padx=10, pady=5, command=self.on_clear_search),
                 "cache.toolbar.clear_search").pack(side="right")
+        # 视图概览从操作条移到命令栏，底部只留选择与保存
+        self.l_overview = ttk.Label(row, text="", style="Status.TLabel", anchor="e")
+        self.l_overview.pack(side="right", padx=(12, 12))
         self.e_search = ttk.Entry(row)
         self.e_search.pack(side="left", fill="x", expand=True, padx=(8, 8))
         self.e_search.bind("<KeyRelease>", self._on_search_key)
@@ -566,10 +593,6 @@ class CacheApp(LangMixin):
         self.l_count = ttk.Label(r2, text=t("common.count_none"),
                                  style="Count.TLabel")
         self.l_count.pack(side="left", padx=(0, 10))
-        # 视图概览（当前筛选下 显示 / 总数）：紧挨「已选」并排；不设固定宽度，
-        # 否则在高 DPI 下会把右侧按钮挤到看不见（字符宽度会随缩放放大）。
-        self.l_overview = ttk.Label(r2, text="", style="Status.TLabel", anchor="w")
-        self.l_overview.pack(side="left", padx=(0, 10))
         self._T(PillButton(r2, variant="secondary", font_size=9,
                            padx=12, pady=5, command=self.on_select_all),
                 "common.select_all").pack(side="left", padx=(0, 6))
@@ -624,10 +647,11 @@ class CacheApp(LangMixin):
             on_region=self._set_region,
         )
 
-        # 空状态：无内容时在网格区居中显示的内联提示（与 API 模式同一风格）
-        self.l_empty = self._T(
-            ttk.Label(self.canvas, style="Empty.TLabel", justify="center"),
-            "cache.empty_hint")
+        # 空状态：图标 + 说明 + 真实主按钮（与 API 模式同一组件）
+        self.l_empty = EmptyState(
+            self.canvas, icon="grid",
+            title=t("cache.empty_title"), desc=t("cache.empty_desc"),
+            action=t("cache.empty_action"), command=self.on_load)
         self._empty_shown = False
         self._update_empty_hint()
 
