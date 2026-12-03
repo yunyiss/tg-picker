@@ -488,15 +488,16 @@ class App(LangMixin):
         self._T(PillButton(r2, variant="secondary", font_size=9,
                            padx=12, pady=5, command=lambda: self.set_all(False)),
                 "common.clear_sel").pack(side="left")
+        # 取消按钮只在下载/加载进行时临时出现
         self.b_cancel = self._T(
             PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
                        state="disabled", command=self.on_cancel),
             "common.cancel")
-        self.b_cancel.pack(side="right")
         # b_dl 的文本由 update_count() 拥有，故用 t() 设初值但不登记
         self.b_dl = PillButton(r2, text=t("online.download_btn", n=0),
-                               variant="primary", command=self.on_download)
-        self.b_dl.pack(side="right", padx=(0, 6))
+                               variant="primary", state="disabled",
+                               command=self.on_download)
+        self.b_dl.pack(side="right")
 
         # 进度条常显（在状态栏左侧）；缓存模式则按需显示
         self.pb.pack(side="left", fill="x", expand=True, padx=(0, 10))
@@ -955,6 +956,8 @@ class App(LangMixin):
         else:
             self.l_count.configure(text=t("common.count_none"))
         self.b_dl.configure(text=t("online.download_btn", n=n))
+        self.b_dl.configure(
+            state="normal" if (n and not self.busy) else "disabled")
         self._update_overview()
 
     def _update_overview(self) -> None:
@@ -1132,11 +1135,19 @@ class App(LangMixin):
         """切换忙碌态：统一控制按钮可用性、取消按钮与进度条。"""
         self.busy = busy
         state = "disabled" if busy else "normal"
-        for b in (self.b_login, self.b_load, self.b_dl):
-            b.configure(state=state)
+        self.b_login.configure(state=state)
+        self.b_load.configure(state=state)
+        has_sel = any(it.selected for it in self.items)
+        self.b_dl.configure(
+            state="disabled" if (busy or not has_sel) else "normal")
         more_state = "disabled" if (busy or self.exhausted or not self.items) else "normal"
         self.b_more.configure(state=more_state)
-        self.b_cancel.configure(state="normal" if busy else "disabled")
+        if busy:
+            self.b_cancel.configure(state="normal")
+            self.b_cancel.pack(side="right", padx=(0, 6))
+        else:
+            self.b_cancel.pack_forget()
+            self.b_cancel.configure(state="disabled")
         if not busy:
             self.pb.configure(value=0)
 

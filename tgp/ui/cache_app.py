@@ -404,6 +404,13 @@ class CacheApp(LangMixin):
         self.cb_gear.pack(fill="x", pady=(4, 10))
         self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
 
+        self.v_bydate = tk.BooleanVar(value=False)
+        self.cb_bydate = self._T(
+            ttk.Checkbutton(parent, variable=self.v_bydate,
+                            style="TCheckbutton"),
+            "cache.bottom.bydate")
+        self.cb_bydate.pack(anchor="w", pady=(0, 10))
+
         self.b_clean = self._T(
             PillButton(parent, variant="secondary", font_size=9, padx=12, pady=5,
                        command=self.on_clean_cache), "cache.setup.clean_btn")
@@ -602,18 +609,15 @@ class CacheApp(LangMixin):
         self._T(PillButton(r2, variant="secondary", font_size=9,
                            padx=12, pady=5, command=self.on_clear_sel),
                 "common.clear_sel").pack(side="left")
-        # 右侧：取消 / 主按钮 / 本模式特有的「按日期分文件夹」（自右向左 pack）
+        # 右侧：主按钮；取消按钮只在扫描/保存进行时临时出现
         self.b_cancel = self._T(
             PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
                        state="disabled", command=self.on_cancel),
             "common.cancel")
-        self.b_cancel.pack(side="right")
         self.b_save = PillButton(r2, text=t("cache.bottom.save_none"),
-                                 variant="primary", command=self.on_save)
-        self.b_save.pack(side="right", padx=(0, 6))
-        self.v_bydate = tk.BooleanVar(value=False)
-        self._T(ttk.Checkbutton(r2, variable=self.v_bydate),
-                "cache.bottom.bydate").pack(side="right", padx=(0, 12))
+                                 variant="primary", state="disabled",
+                                 command=self.on_save)
+        self.b_save.pack(side="right")
 
     def _build_grid(self, parent) -> None:
         parent.pack(fill="both", expand=True)
@@ -1334,6 +1338,8 @@ class CacheApp(LangMixin):
         else:
             self.l_count.configure(text=t("common.count_none"))
             self.b_save.configure(text=t("cache.bottom.save_none"))
+        self.b_save.configure(
+            state="normal" if (n and not self.busy) else "disabled")
         self._update_overview()
 
     def _update_overview(self) -> None:
@@ -1543,12 +1549,18 @@ class CacheApp(LangMixin):
     def set_busy(self, busy: bool) -> None:
         """切换忙碌态：禁用会引发重入的几个按钮。"""
         state = "disabled" if busy else "normal"
-        self.b_save.configure(state=state)
+        self.b_save.configure(
+            state="disabled" if (busy or not self.selected) else "normal")
         self.b_scan.configure(state=state)
         self.b_reload.configure(state=state)
         self.b_clean.configure(state=state)
-        # 取消按钮与上面相反：仅在任务进行时可用
-        self.b_cancel.configure(state="normal" if busy else "disabled")
+        # 取消按钮只在任务进行时出现并可用；空闲时整颗按钮隐藏
+        if busy:
+            self.b_cancel.configure(state="normal")
+            self.b_cancel.pack(side="right", padx=(0, 6))
+        else:
+            self.b_cancel.pack_forget()
+            self.b_cancel.configure(state="disabled")
 
     def _on_close(self) -> None:
         """关闭窗口：停掉后台任务与所有 after 定时任务，避免销毁后回调报错。"""

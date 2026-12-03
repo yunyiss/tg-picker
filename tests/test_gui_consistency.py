@@ -99,12 +99,22 @@ def test_action_bar_layout_matches_between_modes(two_apps):
         assert str(app.l_overview.cget("style")) == "Status.TLabel"
         assert app.l_overview.master is app.command_row, "概览应位于命令栏"
 
-    # 第 2 行右侧：最右为「取消」，其左为主按钮（强调色的自绘圆角按钮）
-    for row in (c_row2, o_row2):
+    # 空闲时取消按钮完全隐藏，右侧只有主按钮
+    for app, row in ((cache_app, c_row2), (online_app, o_row2)):
+        assert app.b_cancel.winfo_manager() == "", "空闲时取消按钮不应占位"
         right = _buttons(row, "right")
-        assert str(right[0].cget("text")) == i18n.t("common.cancel"), "最右应为取消"
-        assert isinstance(right[1], PillButton), "取消左侧应是主按钮"
-        assert right[1].variant == "primary"
+        assert len(right) == 1 and right[0].variant == "primary"
+
+    # 忙碌时才出现取消按钮，且位于主按钮右侧
+    cache_app.set_busy(True)
+    online_app.set_busy(True)
+    cache_app.root.update()
+    for row in (c_row2, o_row2):
+        right = sorted(_buttons(row, "right"), key=lambda w: w.winfo_x())
+        assert str(right[0].cget("text")) == i18n.t("common.cancel"), "取消应在主按钮左侧"
+        assert right[-1].variant == "primary", "主按钮应位于最右"
+    cache_app.set_busy(False)
+    online_app.set_busy(False)
 
 
 @pytest.mark.gui
@@ -383,14 +393,40 @@ def test_cache_cancel_button_state_and_event(tk_root):
     i18n.set_language("zh")
     app = cp.CacheApp(tk_root)
     assert str(app.b_cancel.cget("state")) == "disabled"
+    assert app.b_cancel.winfo_manager() == "", "空闲时取消按钮应隐藏"
     app.set_busy(True)
     assert str(app.b_cancel.cget("state")) == "normal"
+    assert app.b_cancel.winfo_manager() == "pack", "运行期取消按钮应出现"
     app.on_cancel()
     assert app.cancel.is_set(), "点击取消应置位取消事件"
     assert app.l_status.cget("text") == i18n.t("common.cancel_req")
     app.set_busy(False)
     assert str(app.b_cancel.cget("state")) == "disabled"
+    assert app.b_cancel.winfo_manager() == "", "结束后取消按钮应再次隐藏"
     app._on_close()
+
+
+@pytest.mark.gui
+def test_save_disabled_without_selection_and_bydate_in_more(two_apps):
+    """无选择时主按钮禁用；「按日期分文件夹」收进更多设置。"""
+    cache_app, online_app = two_apps
+    assert str(cache_app.b_save.cget("state")) == "disabled"
+    assert str(online_app.b_dl.cget("state")) == "disabled"
+    assert cache_app.cb_bydate.master is cache_app.more_frame
+
+    cache_app.items = [SimpleNamespace(
+        entry=SimpleNamespace(rel="a.jpg"), size=120)]
+    cache_app.selected = {"a.jpg"}
+    cache_app.update_count()
+    assert str(cache_app.b_save.cget("state")) == "normal"
+
+    item = SimpleNamespace(selected=False, size=120)
+    online_app.items = [item]
+    online_app.update_count()
+    assert str(online_app.b_dl.cget("state")) == "disabled"
+    item.selected = True
+    online_app.update_count()
+    assert str(online_app.b_dl.cget("state")) == "normal"
 
 
 @pytest.mark.gui
