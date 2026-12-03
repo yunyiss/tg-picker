@@ -22,10 +22,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-import app_paths
-
-HERE = Path(__file__).resolve().parent
-LOCALES_DIR = HERE / "locales"
+from tgp import app_paths
+from tgp.paths import LOCALES_DIR
 
 
 def _config_path() -> Path:

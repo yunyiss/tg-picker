@@ -37,9 +37,11 @@ max-complexity = 15
 # conftest 需要先修改 sys.path 再导入被测模块
 "tests/*" = ["E402", "C901", "N806"]
 # tg_picker 是异步 + GUI 编排：登录/分页扫描的分支天然较多，不设复杂度上限
-"tg_picker.py" = ["C901"]
+"tgp/ui/online_app.py" = ["C901"]
+# online_core 承接了同一套登录/分页/异常编排，分支复杂度与 tg_picker 同源
+"tgp/core/online_core.py" = ["C901"]
 # LangMixin 的 _T 是"登记并翻译文案"的注册器，刻意用大写 T 与 t() 呼应
-"ui_lang.py" = ["N802"]
+"tgp/ui/lang.py" = ["N802"]
 
 # ---------------------------------------------------------------------------
 # 测试：默认跑 tests/ 下全部用例；GUI 用例标记 gui，无显示器时自动 skip，
@@ -58,7 +60,9 @@ markers = [
 # ---------------------------------------------------------------------------
 [tool.mypy]
 python_version = "3.11"
-files = ["cache_source.py", "ui_kit.py", "ui_lang.py", "ui_style.py", "i18n.py", "app_paths.py"]
+files = ["tgp/core/cache_source.py", "tgp/core/cache_service.py", "tgp/ui_kit.py",
+         "tgp/ui/lang.py", "tgp/ui/style.py", "tgp/i18n.py", "tgp/app_paths.py",
+         "tgp/core/online_core.py"]
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true

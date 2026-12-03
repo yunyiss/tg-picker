@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageColor, ImageDraw
 
-from i18n import t
+from tgp.i18n import t
 
 # 界面字体：两个 GUI 原先把同一字面量各写一遍，这里收敛为一处。
 # release 产出 Windows / macOS / Linux 三平台包，而 "Microsoft YaHei UI" 只存在于
@@ -44,11 +44,11 @@ else:
 # 缩略图 150、无图片方框），与缓存模式（卡片 164x196、缩略图 140、144 方框）
 # 不一致，观感上 API 卡片偏大、缩略图偏挤。数值收敛到此处后，两边只能同时变。
 # ---------------------------------------------------------------------------
-CARD_W, CARD_H = 164, 196      # 卡片实际绘制尺寸
-GAP = 10                       # 相邻卡片之间的间隙
-IMG_BOX = 144                  # 卡片内图片方框边长（缩略图在其中居中）
-THUMB = 140                    # 缩略图边长上限（生成的缩略图不超过它）
-CORNER = 9                     # 卡片圆角半径
+CARD_W, CARD_H = 188, 218      # 卡片实际绘制尺寸
+GAP = 12                       # 相邻卡片之间的间隙
+IMG_BOX = 168                  # 卡片内图片方框边长（缩略图在其中居中）
+THUMB = 160                    # 缩略图边长上限（生成的缩略图不超过它）
+CORNER = 12                    # 卡片圆角半径
 
 # ---------------------------------------------------------------------------
 # 视频卡片标记：角标几何/配色 + 灰色占位图（缓存模式与 API 模式**同源**）
@@ -57,9 +57,9 @@ CORNER = 9                     # 卡片圆角半径
 # 封面/首帧取不到（或尚在生成）时用同一张灰色占位图顶上。数值收敛到此处后，
 # 两边只能同时变，杜绝"一处改了另一处没跟上"的漂移。
 # ---------------------------------------------------------------------------
-TAG_W, TAG_H = 34, 18          # 角标尺寸
-TAG_RADIUS = 4                 # 角标圆角半径
-TAG_INSET = 3                  # 角标距图片右下边缘的内缩
+TAG_W, TAG_H = 38, 19          # 角标尺寸
+TAG_RADIUS = 5                 # 角标圆角半径
+TAG_INSET = 4                  # 角标距图片右下边缘的内缩
 TAG_BG = "#0d0d10"             # 角标底色（贴在图上的深色块）
 TAG_FG = "#e8e8ec"             # 角标文字色
 TAG_FONT_SIZE = 8              # 角标字号
@@ -117,6 +117,28 @@ def rounded_pts(x1: float, y1: float, x2: float, y2: float, r: int,
     return pts
 
 
+def round_corners(im: Image.Image, radius: int = 8) -> Image.Image:
+    """把缩略图裁成圆角（圆外填成图片内衬色），与卡片圆角语言一致。
+
+    Tk 的 Canvas 不能裁剪图片，故在转 ``PhotoImage`` 前用 Pillow 打一次圆角遮罩。
+    每次缩略图只处理一次，开销可忽略；非方形缩略图同样适用。
+    """
+    if radius <= 1:
+        return im
+    w, h = im.size
+    if w < radius * 2 or h < radius * 2:
+        return im
+    # 延迟导入：ui_style 依赖本模块的 FONT，模块级导入会形成环
+    from tgp.ui.style import MAT
+
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, w - 1, h - 1], radius=radius, fill=255)
+    out = Image.new("RGB", (w, h), ImageColor.getrgb(MAT))
+    out.paste(im.convert("RGB"), (0, 0), mask)
+    return out
+
+
 def video_placeholder() -> Image.Image:
     """视频的灰色占位图（灰底 + 线框 + 播放三角），封面/首帧取不到或尚未生成时使用。
 
@@ -124,11 +146,14 @@ def video_placeholder() -> Image.Image:
     （不涉 Tk），调用方自行包成 ``ImageTk.PhotoImage`` 并按需缓存。
     """
     n = THUMB
-    im = Image.new("RGB", (n, n), (58, 58, 58))
+    im = Image.new("RGB", (n, n), (44, 45, 52))
     d = ImageDraw.Draw(im)
     c = n // 2
-    d.rectangle([c - 30, c - 22, c + 30, c + 22], outline=(150, 150, 150), width=2)
-    d.polygon([(c - 11, c - 12), (c - 11, c + 12), (c + 13, c)], fill=(190, 190, 190))
+    hw, hh = n // 5, n // 7
+    d.rounded_rectangle([c - hw, c - hh, c + hw, c + hh], radius=n // 14,
+                        outline=(138, 141, 150), width=max(2, n // 60))
+    d.polygon([(c - n // 14, c - n // 9), (c - n // 14, c + n // 9),
+               (c + n // 8, c)], fill=(186, 189, 197))
     return im
 
 

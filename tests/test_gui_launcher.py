@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-import app_paths
-import i18n
-import launcher
+from tgp import app_paths, i18n
+from tgp.ui import launcher
 
 
 def _texts(widget, out: list[str]) -> list[str]:
@@ -62,7 +61,7 @@ def test_launcher_shows_modes_and_switches_language(tk_root):
 
 @pytest.mark.gui
 def test_launcher_enters_cache_mode(tk_root):
-    import cache_picker as cp
+    from tgp.ui import cache_app as cp
 
     win = launcher.Launcher(tk_root)
     win.choose("cache")
@@ -72,7 +71,7 @@ def test_launcher_enters_cache_mode(tk_root):
 
 @pytest.mark.gui
 def test_launcher_enters_api_mode(tk_root):
-    import tg_picker as tp
+    from tgp.ui import online_app as tp
 
     win = launcher.Launcher(tk_root)
     win.choose("api")
@@ -83,7 +82,7 @@ def test_launcher_enters_api_mode(tk_root):
 @pytest.mark.gui
 def test_launcher_whole_card_is_clickable(tk_root):
     """整张卡片（含说明文字）都可点，且悬停样式存在。"""
-    import cache_picker as cp
+    from tgp.ui import cache_app as cp
 
     i18n.set_language("zh")
     win = launcher.Launcher(tk_root)

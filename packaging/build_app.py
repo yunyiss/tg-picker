@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # 只在 API 模式/缓存模式下按需导入，必须显式声明，否则 PyInstaller 静态分析会漏
 HIDDEN = [
-    "cache_picker", "tg_picker", "cache_source",
-    "ui_kit", "ui_lang", "ui_style", "i18n", "app_paths", "firstrun",
+    "tgp.ui.cache_app", "tgp.ui.online_app", "tgp.ui.launcher",
+    "tgp.core.cache_source", "tgp.core.cache_service", "tgp.core.online_core",
+    "tgp.ui_kit", "tgp.ui.lang", "tgp.ui.style", "tgp.ui.firstrun",
+    "tgp.i18n", "tgp.app_paths", "tgp.paths",
     "Crypto", "Crypto.Cipher.AES",
     # Pillow 的 ImageTk 是在 PhotoImage() 里**惰性**导入它的；PyInstaller 的 hook
     # 在 Linux 上不会自动带上这个模块，于是打包后每次 PIL→Tk 转换都会抛

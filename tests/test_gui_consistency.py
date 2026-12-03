@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-import cache_picker as cp
-import cache_source as cs
-import i18n
-import tg_picker as tp
-import ui_kit
-import ui_style
+from tgp import i18n, ui_kit
+from tgp.core import cache_source as cs
+from tgp.ui import cache_app as cp
+from tgp.ui import online_app as tp
+from tgp.ui import style as ui_style
+from tgp.ui.widgets import PillButton
 
 TEXTUAL_CLASSES = ("TButton", "TLabel", "TCheckbutton", "Checkbutton")
 
@@ -41,7 +41,9 @@ def _texts(frame, side: str) -> list[str]:
     """
     out: list[str] = []
     for w in frame.winfo_children():
-        if _side(w) != side or w.winfo_class() not in TEXTUAL_CLASSES:
+        if _side(w) != side:
+            continue
+        if w.winfo_class() not in TEXTUAL_CLASSES and not isinstance(w, PillButton):
             continue
         try:
             text = str(w.cget("text"))
@@ -53,20 +55,10 @@ def _texts(frame, side: str) -> list[str]:
 
 
 def _buttons(frame, side: str) -> list:
+    """取该容器里指定方向的按钮（含自绘圆角按钮）。"""
     return [w for w in frame.winfo_children()
-            if w.winfo_class() == "TButton" and _side(w) == side]
-
-
-def _section_titles(widget, out: list[str]) -> None:
-    """递归收集分区标题（style 为 Section.TLabel 的标签）。"""
-    for child in widget.winfo_children():
-        if child.winfo_class() == "TLabel":
-            try:
-                if str(child.cget("style")) == "Section.TLabel":
-                    out.append(str(child.cget("text")))
-            except tk.TclError:
-                pass
-        _section_titles(child, out)
+            if (w.winfo_class() == "TButton" or isinstance(w, PillButton))
+            and _side(w) == side]
 
 
 @pytest.fixture()
@@ -102,18 +94,47 @@ def test_action_bar_layout_matches_between_modes(two_apps):
     assert _texts(c_row2, "left") == expect_sel
     assert _texts(o_row2, "left") == expect_sel
 
-    # 视图概览标签：两模式同为 Status.TLabel、同宽，且与「已选」同处操作条第 2 行
+    # 视图概览标签：两模式同为 Status.TLabel，且与「已选」同处操作条第 2 行
     # （空闲时文本为空，故不计入上面的左侧文案序列）
     for app in (cache_app, online_app):
         assert str(app.l_overview.cget("style")) == "Status.TLabel"
-        assert int(app.l_overview.cget("width")) == 18
         assert app.l_overview.master is app.l_count.master, "概览应与计数同一行"
 
-    # 第 2 行右侧：最右为「取消」，其左为主按钮（强调样式）
+    # 第 2 行右侧：最右为「取消」，其左为主按钮（强调色的自绘圆角按钮）
     for row in (c_row2, o_row2):
         right = _buttons(row, "right")
         assert str(right[0].cget("text")) == i18n.t("common.cancel"), "最右应为取消"
-        assert str(right[1].cget("style")) == "Accent.TButton", "取消左侧应是主按钮"
+        assert isinstance(right[1], PillButton), "取消左侧应是主按钮"
+        assert right[1].variant == "primary"
+
+
+@pytest.mark.gui
+def test_sidebar_switches_between_rail_and_full_panel(tk_root):
+    """两段式侧栏：展开=完整侧栏，收起=窄图标栏，两者互斥不叠加。"""
+    i18n.set_language("zh")
+    app = cp.CacheApp(tk_root)
+    shell = app.shell
+    assert shell.panel.winfo_manager() == "pack", "默认应展开完整侧栏"
+    assert shell.rail.winfo_manager() == "", "展开时不应再显示图标栏"
+
+    shell.toggle_sidebar()
+    tk_root.update()
+    assert shell.panel.winfo_manager() == "", "收起后只应保留图标栏"
+    assert shell.rail.winfo_manager() == "pack", "收起时应显示图标栏"
+
+    shell.toggle_sidebar()
+    tk_root.update()
+    assert shell.panel.winfo_manager() == "pack", "再次点击应能重新展开"
+    assert shell.rail.winfo_manager() == "", "展开后图标栏必须整条移除"
+
+    # 收起状态下点第二个图标：应展开并切到对应 Tab
+    shell.toggle_sidebar()
+    tk_root.update()
+    shell.rail_buttons[1][0].invoke()
+    tk_root.update()
+    assert shell.panel.winfo_manager() == "pack"
+    assert shell.current_tab == 1
+    app._on_close()
 
 
 @pytest.mark.gui
@@ -187,7 +208,6 @@ def test_selected_count_label_matches(two_apps):
     cache_app, online_app = two_apps
     for app in (cache_app, online_app):
         assert str(app.l_count.cget("style")) == "Count.TLabel"
-        assert int(app.l_count.cget("width")) == 26
         assert str(app.l_count.cget("text")) == i18n.t("common.count_none")
     assert online_app.l_count.master is online_app.b_dl.master, "计数应与主按钮同一行"
 
@@ -285,14 +305,19 @@ def test_api_video_cell_has_tag_and_placeholder(tk_root):
 
 
 @pytest.mark.gui
-def test_section_titles_match(two_apps):
-    """两模式都有 ①② 两个同款（Section.TLabel）分区标题。"""
+def test_sidebar_tabs_match(two_apps):
+    """两模式都用两个下划线 Tab 组织侧栏，且默认选中第一个。"""
     cache_app, online_app = two_apps
-    for app in (cache_app, online_app):
-        titles: list[str] = []
-        _section_titles(app.root, titles)
-        assert len(titles) == 2, f"分区标题数量不符：{titles}"
-        assert titles[0].startswith("①") and titles[1].startswith("②"), titles
+    expected = {
+        cache_app: ("cache.tab.cache", "cache.tab.filter"),
+        online_app: ("online.tab.login", "online.tab.load"),
+    }
+    for app, keys in expected.items():
+        labels = [str(w.cget("text")) for w in app.shell.tab_labels]
+        assert labels == [i18n.t(key) for key in keys], labels
+        assert len(app.shell.tab_frames) == 2
+        assert str(app.shell.tab_labels[0].cget("style")) == "TabOn.TLabel"
+        assert str(app.shell.tab_labels[1].cget("style")) == "Tab.TLabel"
 
 
 @pytest.mark.gui

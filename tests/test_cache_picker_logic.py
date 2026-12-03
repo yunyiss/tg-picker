@@ -9,8 +9,11 @@ import json
 import re
 from pathlib import Path
 
-import cache_picker as cp
-import cache_source as cs
+import pytest
+
+from tgp.core import cache_service as csvc
+from tgp.core import cache_source as cs
+from tgp.ui import cache_app as cp
 
 
 def test_default_tdata_probe_needs_no_gui():
@@ -71,8 +74,8 @@ def test_filtered_scan_keeps_index_for_reuse(tdata_dir: Path, tmp_path: Path, mo
     """
     idx = tmp_path / "idx.json"
     thumbs = tmp_path / "thumbs"
-    monkeypatch.setattr(cp, "INDEX_PATH", idx)
-    monkeypatch.setattr(cp, "THUMB_DIR", thumbs)
+    monkeypatch.setattr(csvc, "INDEX_PATH", idx)
+    monkeypatch.setattr(csvc, "THUMB_DIR", thumbs)
 
     cp.load_cache(tdata_dir, "")                       # 全量：写入完整索引
     full_n = len(json.loads(idx.read_text(encoding="utf-8"))["entries"])
@@ -97,8 +100,8 @@ def test_parallel_scan_matches_serial(tdata_dir: Path, tmp_path: Path, monkeypat
     回归测试（确定性红线）：扫描的读盘/解密改为并发后，输出不得因调度而漂移。
     """
     def run(workers: int, tag: str):
-        monkeypatch.setattr(cp, "INDEX_PATH", tmp_path / f"idx-{tag}.json")
-        monkeypatch.setattr(cp, "THUMB_DIR", tmp_path / f"thumbs-{tag}")
+        monkeypatch.setattr(csvc, "INDEX_PATH", tmp_path / f"idx-{tag}.json")
+        monkeypatch.setattr(csvc, "THUMB_DIR", tmp_path / f"thumbs-{tag}")
         entries, stats = cp.load_cache(tdata_dir, "", workers=workers)
         return entries, stats
 
@@ -118,7 +121,7 @@ def test_thumbnails_are_cached_on_disk(tdata_dir: Path):
     items = [cp.MediaItem(entry=e) for e in entries]
     have = sum(
         1 for it in items[:80]
-        if cs.entry_thumb_path(cp.THUMB_DIR, it.entry.thumb_key).exists()
+        if cs.entry_thumb_path(csvc.THUMB_DIR, it.entry.thumb_key).exists()
     )
     assert have > 0, "缩略图一个都没生成"
 
@@ -185,6 +188,26 @@ def test_export_one_decrypts_to_file(tdata_dir: Path, tmp_path: Path):
     assert dest.exists(), "原文件不应被覆盖"
 
 
+def test_export_one_failure_leaves_no_partial_file(tmp_path: Path):
+    """导出失败时输出目录必须保持干净：既没有半截成品，也没有 .part 残留。"""
+
+    class _FailingReader:
+        def iter_decrypted(self, path, chunk_size=1 << 20):
+            yield b"partial"
+            raise OSError("simulated decrypt failure")
+
+    entry = cs.CacheEntry(
+        cache_path=Path("dummy"), rel="1/0/partial", label="cache",
+        mtime=1_700_000_000.0, enc_size=7, kind="image", ext=".jpg",
+        size=7, thumb_key="partial01",
+    )
+    item = cs.MediaItem(entry=entry)
+    out = tmp_path / "out"
+    with pytest.raises(OSError):
+        cs.export_one(item, out, Path("tdata"), "", reader=_FailingReader())
+    assert list(out.iterdir()) == [], "失败时不应留下半截文件或 .part"
+
+
 def test_clean_cache_removes_only_cache_artifacts(tmp_path, monkeypatch):
     """清理缓存：删掉缩略图/索引/抽帧目录并返回释放空间，且不碰用户导出的媒体。"""
     thumb = tmp_path / "thumbs"
@@ -199,9 +222,9 @@ def test_clean_cache_removes_only_cache_artifacts(tmp_path, monkeypatch):
     keep.mkdir()
     (keep / "keep.jpg").write_bytes(b"d" * 999)
 
-    monkeypatch.setattr(cp, "cache_artifacts", lambda: [thumb, index, video])
-    assert cp.cache_bytes() == 160
-    assert cp.clean_cache() == 160
+    monkeypatch.setattr(csvc, "cache_artifacts", lambda: [thumb, index, video])
+    assert csvc.cache_bytes() == 160
+    assert csvc.clean_cache() == 160
     assert not thumb.exists() and not index.exists() and not video.exists()
     assert keep.exists() and (keep / "keep.jpg").exists(), "用户导出的媒体绝不能被清掉"
 

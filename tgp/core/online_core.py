@@ -1,0 +1,691 @@
+"""API 模式的核心逻辑（无 Tk 依赖）。
+
+从 ``tg_picker.py`` 拆出，包含：
+- 媒体类型识别、命名、代理解析、会话权限收紧；
+- Telethon 后台线程 ``Worker`` 与验证码索要 ``Prompter``；
+- 配置读写。
+
+界面（``tg_picker.App``）只负责布局、事件与渲染；本模块可独立导入、
+在无显示器环境下测试。
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import os
+import queue
+import re
+import threading
+import traceback
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from PIL import Image
+from telethon import TelegramClient, errors, functions
+from telethon.tl.types import (
+    DocumentAttributeFilename,
+    DocumentAttributeSticker,
+    DocumentAttributeVideo,
+    MessageMediaDocument,
+    MessageMediaPhoto,
+)
+
+from tgp import app_paths, ui_kit
+from tgp.i18n import t
+from tgp.ui_kit import THUMB, unique_path
+
+# 凭据/会话统一落在「数据目录」（便携=程序旁 data/，否则用户目录）
+DATA_DIR = app_paths.data_dir()
+CONFIG_PATH = DATA_DIR / "config.json"
+SESSION_PATH = str(DATA_DIR / "tg_picker_session")
+
+SCAN_BATCH = 100     # 每次向服务器取多少条消息
+SCAN_MAX_MSGS = 6000  # 单次"加载"最多扫描多少条消息，防失控
+# 等待用户填写验证码/密码的上限（秒）。只是"界面已不可用"时的安全网：
+# 没有它，后台协程会永久阻塞在 Event.wait() 上，busy 永不复位。
+PROMPT_TIMEOUT = 300
+# 缩略图并发抓取路数：逐条串行 + 每条 sleep 时，一批 500 条要白等 25 秒。
+# 改为 N 路并发，控速 sleep 放在并发名额**之外**，兼顾速度与服务端温和度。
+THUMB_CONCURRENCY = 3
+# 照片"整份原件兜底"的体积上限：超过（或体积未知）就放弃——宁可显示占位图，
+# 也不把大文件整份读进内存。视频 / 文件则**不做**整文件兜底（见 _thumb_bytes）。
+WHOLE_FILE_MAX_BYTES = 16 * 1024 * 1024
+
+IMAGE_EXT = {"image/jpeg": ".jpg", "image/png": ".png",
+             "image/webp": ".webp", "image/gif": ".gif"}
+VIDEO_EXT = {"video/mp4": ".mp4", "video/webm": ".webm",
+             "video/quicktime": ".mov", "video/x-matroska": ".mkv"}
+
+_ILLEGAL = '<>:"/\\|?*'
+_PROXY_KINDS = {"socks5": "socks5", "socks4": "socks4", "http": "http", "https": "http"}
+
+
+# --------------------------------------------------------------------------
+# 配置
+# --------------------------------------------------------------------------
+def load_config() -> dict:
+    """读取本工具的本地配置（路径固定为 config.json）。"""
+    return ui_kit.load_config(CONFIG_PATH)
+
+
+def save_config(data: dict) -> None:
+    """把配置合并写回 config.json。
+
+    配置里含 api_hash 等凭据，写后把权限收紧到 0o600（仅当前用户可读写）。
+    """
+    ui_kit.save_config(CONFIG_PATH, data, mode=0o600)
+
+
+# --------------------------------------------------------------------------
+# 工具函数
+# --------------------------------------------------------------------------
+def sanitize(name: str, maxlen: int = 120) -> str:
+    """把字符串净化成 Windows 可用的文件名片段。"""
+    cleaned = "".join("_" if (c in _ILLEGAL or ord(c) < 32) else c for c in name)
+    cleaned = cleaned.rstrip(" .")[:maxlen]
+    return cleaned or "unnamed"
+
+
+def classify(msg) -> str | None:
+    """判断消息媒体类型：photo / video / file；非媒体或贴纸/音频返回 None。"""
+    media = getattr(msg, "media", None)
+    if media is None:
+        return None
+    if isinstance(media, MessageMediaPhoto):
+        return "photo"
+    if isinstance(media, MessageMediaDocument):
+        doc = getattr(media, "document", None)
+        if doc is None:
+            return None
+        attrs = getattr(doc, "attributes", []) or []
+        if any(isinstance(a, DocumentAttributeSticker) for a in attrs):
+            return None  # 贴纸不计入图片
+        mime = (getattr(doc, "mime_type", "") or "").lower()
+        if mime.startswith("image/"):
+            return "photo"
+        if mime.startswith("video/") or any(isinstance(a, DocumentAttributeVideo) for a in attrs):
+            return "video"
+        if mime.startswith("audio/"):
+            return None
+        return "file"
+    return None
+
+
+def original_name(msg) -> str | None:
+    """取原始文件名（文档类才有）。"""
+    doc = getattr(msg, "document", None)
+    if doc is None:
+        return None
+    for a in getattr(doc, "attributes", []) or []:
+        if isinstance(a, DocumentAttributeFilename):
+            return a.file_name
+    return None
+
+
+def mime_of(msg) -> str:
+    try:
+        f = msg.file
+        return (f.mime_type or "") if f else ""
+    except Exception:
+        return ""
+
+
+def size_of(msg) -> int | None:
+    try:
+        f = msg.file
+        return f.size if f else None
+    except Exception:
+        return None
+
+
+@dataclass
+class MediaItem:
+    """一条可挑选的媒体（含界面渲染用的可选字段）。"""
+
+    msg_id: int
+    date: datetime
+    kind: str
+    size: int | None
+    file_name: str | None
+    mime: str
+    msg: object
+    selected: bool = False
+    thumb: object = None          # PIL.Image
+    photo: object = None          # ImageTk.PhotoImage（必须持有引用）
+    cell: object = None           # 单元格 Canvas（自绘圆角卡片）
+    card: object = None           # 卡片底：圆角多边形图元
+    img: object = None            # 缩略图图元
+    img_txt: object = None        # 占位文字（载入中 / 无预览）
+    tag: object = None            # 视频角标：黑底圆角块
+    tag_txt: object = None        # 视频角标文字（「视频」）
+    info: object = None           # 底部信息文字（日期 · 大小）
+    info_size: object = None      # 底部信息文字（大小，右对齐）
+    band: object = None           # 底部信息带（悬停 / 选中时浮出）
+    check: object = None          # 左上角常显勾选框（未选中空圈）
+    badge_ring: object = None     # 选中徽标：外圈（内容区底色）
+    badge: object = None          # 选中徽标：强调色圆底
+    badge_txt: object = None      # 选中徽标：白色对勾
+    thumb_failed: bool = False    # 缩略图确实取不到（用于语言切换时刷新"无预览"）
+
+
+def ext_for(item: MediaItem) -> str:
+    """决定输出扩展名。"""
+    if item.file_name:
+        suffix = Path(item.file_name).suffix
+        if suffix:
+            return suffix
+    mime = (item.mime or "").lower()
+    if item.kind == "photo":
+        return IMAGE_EXT.get(mime, ".jpg")
+    if item.kind == "video":
+        return VIDEO_EXT.get(mime, ".mp4")
+    return ".bin"
+
+
+def item_name(it: MediaItem) -> str:
+    """条目落盘用的文件名（**不含目录**）。
+
+    双击确认与真正下载共用同一套命名，避免两处规则漂移。
+    """
+    date = it.date if isinstance(it.date, datetime) else datetime.now()
+    if it.file_name:
+        return f"{sanitize(Path(it.file_name).stem)}{ext_for(it)}"
+    return f"{it.kind}_{date:%Y%m%d_%H%M%S}_{it.msg_id}{ext_for(it)}"
+
+
+def parse_proxy(text: str) -> tuple | None:
+    """把代理字符串解析成 Telethon 的 ``proxy`` 参数；无法解析返回 ``None``。
+
+    支持 ``host:port``（默认按 socks5）、``socks5://host:port``、
+    ``http://user:pass@host:port`` 等写法。
+    """
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        u = urlsplit(text if "://" in text else f"socks5://{text}")
+        kind = _PROXY_KINDS.get(u.scheme.lower())
+        if kind is None or not u.hostname or not u.port:
+            return None
+    except ValueError:
+        return None
+    if u.username:
+        return (kind, u.hostname, u.port, True,
+                unquote(u.username), unquote(u.password or ""))
+    return (kind, u.hostname, u.port)
+
+
+def mask_proxy(text: str) -> str:
+    """把代理串里的账号密码掩码后再显示 / 记日志（凭据不该进日志文件）。
+
+    ``http://user:pass@host:port`` → ``http://***:***@host:port``；
+    ``user:pass@host:port`` → ``***:***@host:port``；不含凭据的原样返回。
+    """
+    text = (text or "").strip()
+    creds, at, host = text.rpartition("@")
+    if not at:
+        return text
+    scheme = creds.split("://", 1)[0] + "://" if "://" in creds else ""
+    return f"{scheme}***:***@{host}"
+
+
+def resolve_proxy_text() -> str:
+    """代理来源优先级：环境变量 ``TG_PICKER_PROXY`` > 配置里的 ``proxy``。"""
+    env = os.environ.get("TG_PICKER_PROXY", "").strip()
+    if env:
+        return env
+    value = load_config().get("proxy")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def harden_session_file() -> None:
+    """把 Telethon 会话文件的权限收紧到「仅本人可读写」。
+
+    该文件是明文 SQLite、内含登录密钥，等同登录凭证；而它由 Telethon 自己创建、
+    不设权限，POSIX 上会跟随 umask（常见 0644 ⇒ 同机其它用户可读即可接管账号）。
+    因此启动时与登录成功后各收一次权限（含 SQLite 的 ``-journal`` / ``-wal`` 兄弟文件）。
+
+    **只在 POSIX 上真正生效**：Windows 的 ``os.chmod`` 只能切换只读位、不构成访问
+    控制，Windows 下的保护取决于数据目录自身的 ACL（见 README「安全边界」）。
+    文件不存在或收权限失败一律忽略——这是加固，不该影响使用。
+    """
+    for suffix in ("", "-journal", "-wal"):
+        path = Path(f"{SESSION_PATH}.session{suffix}")
+        try:
+            if path.exists():
+                path.chmod(0o600)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# 后台线程：Telethon 事件循环 + 与 GUI 的队列通信
+# --------------------------------------------------------------------------
+class Prompter:
+    """让后台协程能向 GUI 索要输入（验证码/两步密码）。"""
+
+    def __init__(self, ui_q: queue.Queue) -> None:
+        self.ui_q = ui_q
+        self._event = threading.Event()
+        self._value: str | None = None
+
+    async def ask(self, kind: str, key: str, **kw) -> str | None:
+        """后台协程调用：发请求并**等待** GUI 回填；超时或界面已关闭返回 None。
+
+        传的是**语言键 + 参数**而不是成文文案，这样界面切换语言时能按
+        新语言重渲染这条待填写的提示。
+
+        等待放在**独立线程**里（``asyncio.to_thread``）：若直接在事件循环线程上
+        ``Event.wait``，等待期间整个循环都会被占住——取消信号、其它协程都无法
+        推进。仍必须带超时：界面已销毁（或用户一直不提交）而事件永不 set 时，
+        不能让它永久挂住。
+        """
+        self._event.clear()
+        self._value = None
+        self.ui_q.put(("prompt", kind, key, kw))
+        return await asyncio.to_thread(self._wait_value)
+
+    def _wait_value(self) -> str | None:
+        """在独立线程里阻塞等待 GUI 回填；超时返回 None。"""
+        if not self._event.wait(timeout=PROMPT_TIMEOUT):
+            return None
+        return self._value
+
+    def provide(self, value: str | None) -> None:
+        """GUI 线程调用：回填结果并唤醒后台。"""
+        self._value = value
+        self._event.set()
+
+
+class Worker:
+    """在独立线程里跑 asyncio，GUI 通过 submit() 投递协程。"""
+
+    def __init__(self, ui_q: queue.Queue) -> None:
+        self.ui_q = ui_q
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run_loop, daemon=True)
+        self.thread.start()
+        self.client: TelegramClient | None = None
+        self.prompter = Prompter(ui_q)
+        self.cancel = threading.Event()
+
+    # ----- 基础设施 -----
+    def _run_loop(self) -> None:
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+
+    def shutdown(self) -> None:
+        """关闭窗口时收尾：断开 Telegram 连接（顺带 flush 会话文件）并停掉后台循环。
+
+        以前只置取消位就销毁窗口：``loop.run_forever()`` 永不停止、客户端也不
+        ``disconnect()``，会话文件与套接字都不是干净关闭（仅靠 daemon 线程在进程
+        退出时兜底）。这里把「断开 → 停循环」串成**一个协程**，既不阻塞界面线程，
+        又能保证顺序（先断开、后停循环）。
+        """
+        async def _shutdown() -> None:
+            if self.client is not None:
+                try:
+                    await self.client.disconnect()
+                except Exception:
+                    pass
+            self.loop.stop()
+
+        try:
+            asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
+        except Exception:
+            pass
+
+    def submit(self, coro, label: str | None = None) -> None:
+        """把协程投递到后台事件循环；未捕获的异常兜底记入日志并复位忙碌态。"""
+        label = label or t("online.task.default")
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+        def _done(f):
+            try:
+                f.result()
+            except Exception as exc:  # 理论上协程内部已捕获，这里是兜底
+                self.ui_q.put(("log", t("online.log.submit_err", label=label,
+                                        name=exc.__class__.__name__, exc=exc)))
+                self.ui_q.put(("log", traceback.format_exc()))
+                self.ui_q.put(("busy", False))
+
+        fut.add_done_callback(_done)
+
+    def post(self, *msg) -> None:
+        """从后台线程向 GUI 投递一条消息（消息名对应 App._msg_<名>）。"""
+        self.ui_q.put(msg)
+
+    # ----- 登录 -----
+    async def login(self, api_id: int, api_hash: str, phone: str,
+                    proxy: tuple | None = None) -> None:
+        """连接并登录；需要验证码/两步密码时经 Prompter 向界面索要。
+
+        ``proxy`` 为 Telethon 的代理参数（见 :func:`parse_proxy`）；``None`` 表示直连。
+        全程响应取消：收到取消（或等待输入超时）即中止并复位忙碌态。
+        """
+        try:
+            self.cancel.clear()          # 上一次的取消不应影响本次登录
+            self.post("log", t("online.log.connecting", api_id=api_id))
+            self.client = TelegramClient(SESSION_PATH, api_id, api_hash, proxy=proxy)
+            await self.client.connect()
+
+            if self.cancel.is_set():
+                self.post("log", t("online.log.cancelled"))
+                return
+
+            if not await self.client.is_user_authorized():
+                self.post("log", t("online.log.requesting_code"))
+                sent = await self.client.send_code_request(phone)
+                if self.cancel.is_set():
+                    self.post("log", t("online.log.cancelled"))
+                    return
+                code = await self.prompter.ask("code", "online.prompt.code", phone=phone)
+                if not code:
+                    self.post("log", t("online.log.cancelled"))
+                    return
+                try:
+                    await self.client.sign_in(
+                        phone=phone, code=code.strip(), phone_code_hash=sent.phone_code_hash
+                    )
+                except errors.SessionPasswordNeededError:
+                    pw = await self.prompter.ask("password", "online.prompt.password")
+                    if not pw:
+                        self.post("log", t("online.log.cancelled"))
+                        return
+                    await self.client.sign_in(password=pw)
+
+            if self.cancel.is_set():
+                self.post("log", t("online.log.cancelled"))
+                return
+
+            me = await self.client.get_me()
+            who = " ".join(
+                x for x in [getattr(me, "first_name", None),
+                            getattr(me, "last_name", None)] if x
+            )
+            self.post("log", t("online.log.login_ok", who=who or t("online.log.unnamed"),
+                               username=getattr(me, "username", None) or "-"))
+            save_config({"api_id": api_id, "api_hash": api_hash, "phone": phone})
+            self.post("logged_in", who)
+        except errors.PhoneCodeInvalidError:
+            self.post("log", t("online.log.code_invalid"))
+        except errors.PhoneCodeExpiredError:
+            self.post("log", t("online.log.code_expired"))
+        except errors.PasswordHashInvalidError:
+            self.post("log", t("online.log.password_invalid"))
+        except Exception as exc:
+            self.post("log", t("online.log.login_failed",
+                               name=exc.__class__.__name__, exc=exc))
+        finally:
+            self.post("busy", False)
+
+    # ----- 解析聊天 -----
+    async def _resolve(self, chat: str):
+        """把用户输入的群/频道标识（@用户名、t.me 链接、邀请链接、数字 ID）解析为实体。"""
+        raw = (chat or "").strip()
+        if not raw:
+            raise ValueError(t("online.log.need_chat"))
+        client = self.client
+        if client is None:
+            raise ValueError(t("online.log.need_login"))
+        # 从链接里抠出标识
+        m = re.search(r"(?:t\.me|telegram\.me)/(?:joinchat/|\+)?([^/?#\s]+)", raw, re.I)
+        invite = None
+        if m:
+            token = m.group(1)
+            is_invite = ("+" in raw) or ("joinchat" in raw.lower())
+            if is_invite and re.fullmatch(r"[A-Za-z0-9_-]{10,}", token):
+                invite = token
+            else:
+                raw = token
+        if raw.startswith("@"):
+            raw = raw[1:]
+        if invite:
+            self.post("log", t("online.log.invite"))
+            try:
+                res = await client(functions.messages.ImportChatInviteRequest(hash=invite))
+            except errors.UserAlreadyParticipantError:
+                # 已在群里：用 messages.CheckChatInvite 拿 chat_id
+                info = await client(functions.messages.CheckChatInviteRequest(hash=invite))
+                chat_obj = getattr(info, "chat", None)
+                if chat_obj is None:
+                    raise
+                return chat_obj
+            chats = getattr(res, "chats", None)
+            if not chats:
+                # 此时 raw 仍是完整邀请链接，拿它去 get_entity 必然失败，
+                # 所以直接报错并提示改用 @用户名 / 数字 ID。
+                raise ValueError(t("online.log.invite_failed"))
+            return chats[0]
+        if re.fullmatch(r"-?\d+", raw):
+            return await client.get_entity(int(raw))
+        return await client.get_entity(raw)
+
+    # ----- 加载媒体列表 -----
+    async def load_media(self, chat: str, target: int, kinds: set[str],
+                         offset_id: int | None) -> None:
+        """持续翻页直到收集到 target 个目标类型媒体（或消息耗尽）。"""
+        try:
+            if self.client is None or not await self.client.is_user_authorized():
+                self.post("log", t("online.log.need_login"))
+                self.post("busy", False)
+                return
+            self.cancel.clear()
+            entity = await self._resolve(chat)
+            self.post("log", t("online.log.entity",
+                               title=getattr(entity, "title", None)
+                               or getattr(entity, "username", None) or entity.id))
+
+            items: list[MediaItem] = []
+            seen: set[int] = set()
+            cursor = offset_id or 0
+            scanned = 0
+            while len(items) < target and scanned < SCAN_MAX_MSGS and not self.cancel.is_set():
+                batch = await self.client.get_messages(entity, limit=SCAN_BATCH, offset_id=cursor)
+                if not batch:
+                    break
+                scanned += len(batch)
+                last_id = None
+                for msg in batch:
+                    if msg is None:
+                        continue
+                    last_id = msg.id if last_id is None else min(last_id, msg.id)
+                    if msg.id in seen:
+                        continue
+                    seen.add(msg.id)
+                    kind = classify(msg)
+                    if kind is None or kind not in kinds:
+                        continue
+                    fname = original_name(msg)
+                    items.append(
+                        MediaItem(
+                            msg_id=msg.id,
+                            date=getattr(msg, "date", datetime.now()),
+                            kind=kind,
+                            size=size_of(msg),
+                            file_name=fname,
+                            mime=mime_of(msg),
+                            msg=msg,
+                        )
+                    )
+                    if len(items) >= target:
+                        break
+                self.post("log", t("online.log.scanning", scanned=scanned, found=len(items)))
+                if last_id is None:
+                    break  # 本页没有可用消息，终止
+                cursor = last_id
+                if len(batch) < SCAN_BATCH:
+                    break  # 已经到底
+
+            if not items:
+                self.post("log", t("online.log.no_match"))
+            else:
+                self.post("log", t("online.log.batch", n=len(items)))
+            self.post("media_loaded", items, cursor, len(items) < target)
+            await self.load_thumbs(items)
+        except errors.UsernameNotOccupiedError:
+            self.post("log", t("online.log.no_such_user"))
+        except errors.ChannelPrivateError:
+            self.post("log", t("online.log.private"))
+        except errors.ChatAdminRequiredError:
+            self.post("log", t("online.log.admin_required"))
+        except ValueError as exc:
+            self.post("log", str(exc))
+        except Exception as exc:
+            self.post("log", t("online.log.load_failed",
+                               name=exc.__class__.__name__, exc=exc))
+        finally:
+            self.post("busy", False)
+
+    # ----- 缩略图 -----
+    async def _thumb_bytes(self, it: MediaItem) -> bytes:
+        """按媒体类型挑合适的缩略图尺寸，多种策略依次尝试；都失败则返回空字节。
+
+        照片：先取小图、再取大图，最后才退回"整份原件"——原图一定是图片、能出图，故这条
+        兜底有意义，但用 ``it.size`` 设了体积上限（``WHOLE_FILE_MAX_BYTES``），超限或体积
+        未知即放弃。
+        视频 / 文件：**只取内嵌封面**（``thumb=-1``）。末档"整份原件"拿回的是原视频 / 原文档
+        （不是图片，PIL 解不了），既出不了缩略图，又会把 GB 级视频整份读进内存——故不再兜底
+        （取不到就交给界面显示占位图）。
+        """
+        if it.kind == "photo":
+            strategies: list[dict] = [{"thumb": 1}, {"thumb": 0}, {}]
+        else:
+            strategies = [{"thumb": -1}]
+        client = self.client
+        if client is None:
+            return b""
+        size = it.size
+        for kw in strategies:
+            # 末档"整文件兜底"（不带 thumb 参数）体积不受控：未知或过大一律跳过
+            if not kw and (size is None or size > WHOLE_FILE_MAX_BYTES):
+                continue
+            try:
+                buf = io.BytesIO()
+                got = await client.download_media(it.msg, file=buf, **kw)
+                data = buf.getvalue() if got is not None else b""
+                if data:
+                    return data
+            except Exception:
+                continue
+        return b""
+
+    async def load_thumbs(self, items: list[MediaItem]) -> None:
+        """并发拉取缩略图并投递给界面；取不到的投 None（界面显示"无预览"）。
+
+        信号量限制并发路数（``THUMB_CONCURRENCY``），每条仍保留温和节流，但
+        ``sleep`` 放在信号量**之外**——否则每条都要占着名额睡，并发会退化成串行。
+        整批 ``gather`` 等齐后再返回，与调用方（``busy`` 复位）的语义保持一致。
+        """
+        sem = asyncio.Semaphore(THUMB_CONCURRENCY)
+
+        async def one(it: MediaItem) -> None:
+            if self.cancel.is_set():
+                return
+            async with sem:
+                try:
+                    data = await self._thumb_bytes(it)
+                    if not data:
+                        raise ValueError("无缩略图数据")
+                    img: Image.Image = Image.open(io.BytesIO(data))
+                    img = img.convert("RGB")
+                    img.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
+                    self.post("thumb", it.msg_id, img)
+                except Exception:
+                    self.post("thumb", it.msg_id, None)
+            await asyncio.sleep(0.05)  # 温和控速（不占并发名额）
+
+        await asyncio.gather(*(one(it) for it in items))
+
+    # ----- 下载 -----
+    async def _download_one(self, it: MediaItem, out_dir: Path) -> Path:
+        """下载一个媒体原件到 out_dir，返回路径。带 FloodWait 重试。
+
+        先写同目录下的临时文件（``<名>.part``），**成功后再原子改名**到最终路径——
+        这样中途失败/取消时，输出目录里不会留下"看着正常、其实是半截"的坏文件。
+        """
+        date = it.date if isinstance(it.date, datetime) else datetime.now()
+        path = unique_path(out_dir / sanitize(item_name(it), 150))
+        tmp = unique_path(path.with_name(path.name + ".part"))
+        client = self.client
+        if client is None:
+            raise RuntimeError("Telegram client is not connected")
+
+        try:
+            for attempt in (1, 2):
+                try:
+                    with open(tmp, "wb") as f:
+                        await client.download_media(it.msg, file=f)
+                    try:
+                        ts = date.timestamp()
+                        os.utime(tmp, (ts, ts))
+                    except OSError:
+                        pass
+                    os.replace(tmp, path)      # 原子落位：只有完整文件才出现在最终路径
+                    return path
+                except errors.FloodWaitError as exc:
+                    if attempt == 2:
+                        raise
+                    self.post("log", t("online.log.rate_wait", seconds=exc.seconds))
+                    await asyncio.sleep(exc.seconds + 1)
+            raise RuntimeError("unreachable")
+        finally:
+            # 成功时 tmp 已被 os.replace 移走（删除会因文件不存在而静默失败）；
+            # 失败/取消时清掉半截临时文件。
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    async def download_items(self, items: list[MediaItem], out_dir: Path) -> None:
+        """批量下载原件到 out_dir；逐个报进度，结束投递 download_done。"""
+        try:
+            out_dir = Path(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            self.cancel.clear()
+            total = len(items)
+            ok = fail = 0
+            self.post("log", t("online.log.dl_start", n=total, out=out_dir))
+            for idx, it in enumerate(items, 1):
+                if self.cancel.is_set():
+                    self.post("log", t("online.log.dl_cancel", ok=ok, left=total - idx + 1))
+                    break
+                name = item_name(it)
+                self.post("progress", idx - 1, total, name)
+                try:
+                    path = await self._download_one(it, out_dir)
+                    ok += 1
+                    self.post("log", t("online.log.dl_item_ok",
+                                       idx=idx, total=total, name=path.name))
+                except errors.FloodWaitError as exc:
+                    fail += 1
+                    self.post("log", t("online.log.dl_item_flood",
+                                       idx=idx, total=total, seconds=exc.seconds))
+                except Exception as exc:
+                    fail += 1
+                    self.post("log", t("online.log.dl_item_err", idx=idx, total=total,
+                                       name=exc.__class__.__name__, exc=exc))
+                self.post("progress", idx, total, name)
+                await asyncio.sleep(0.35)  # 温和控速，避免触发限流
+            self.post("log", t("online.log.dl_done", ok=ok, fail=fail))
+            self.post("download_done", out_dir, ok, fail)
+        except Exception as exc:
+            self.post("log", t("online.log.dl_interrupted",
+                               name=exc.__class__.__name__, exc=exc))
+        finally:
+            self.post("busy", False)
+
+    async def download_single(self, it: MediaItem, out_dir: Path) -> None:
+        """双击预览：把这一条原件下载到输出目录。"""
+        try:
+            out_dir = Path(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = await self._download_one(it, out_dir)
+            self.post("log", t("online.log.downloaded", path=path))
+        except Exception as exc:
+            self.post("log", t("online.log.dl_single_failed",
+                               name=exc.__class__.__name__, exc=exc))
+        finally:
+            self.post("busy", False)

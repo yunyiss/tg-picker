@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-import cache_source as cs
+from tgp.core import cache_source as cs
 
 
 def test_find_decryptor_src_points_to_vendor():
@@ -139,6 +139,36 @@ def test_get_reader_reuses_same_instance(tdata_dir: Path, monkeypatch):
     r2 = cs.get_reader(tdata_dir, "")
     assert r1 is r2, "同一 (tdata, passcode) 应复用同一个 reader"
     assert len(calls) == 1, f"LocalKey 应只派生一次，实际 {len(calls)} 次：{calls}"
+
+
+def test_video_thumb_streams_chunks_and_cleans_temp(tmp_path: Path, monkeypatch):
+    """视频缩略图应把分块明文流式写入临时文件，而不是先拼成完整 bytes。"""
+    seen: dict[str, object] = {}
+
+    def fake_extract(path: str):
+        seen["data"] = Path(path).read_bytes()
+        seen["exists_during"] = Path(path).exists()
+        return None
+
+    monkeypatch.setattr(cs, "_extract_video_frame", fake_extract)
+    result = cs.make_video_thumb_from_chunks((b"abc", b"def"), temp_dir=tmp_path)
+
+    assert result is None
+    assert seen["data"] == b"abcdef"
+    assert seen["exists_during"] is True
+    assert list(tmp_path.iterdir()) == [], "临时文件应被清理"
+
+
+def test_video_thumb_cleans_temp_when_chunks_fail(tmp_path: Path):
+    """分块迭代中途抛异常时，临时文件也必须被清理。"""
+
+    def bad_chunks():
+        yield b"abc"
+        raise OSError("simulated decrypt failure")
+
+    with pytest.raises(OSError):
+        cs.make_video_thumb_from_chunks(bad_chunks(), temp_dir=tmp_path)
+    assert list(tmp_path.iterdir()) == [], "失败时不应留下临时文件"
 
 
 def test_prepare_progress_callback_passes_counts_only(tdata_dir: Path, tmp_path: Path):

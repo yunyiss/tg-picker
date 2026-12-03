@@ -13,29 +13,39 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from ui_kit import FONT
+from tgp.ui_kit import FONT
 
 # ---------------------------------------------------------------------------
 # 深色主题色板（三个界面共用，统一观感、避免各处数值漂移）
 # ---------------------------------------------------------------------------
-BG = "#1b1b1f"            # 内容区（最深）
-PANEL = "#232329"         # 面板（顶栏 / 表单区 / 底栏）
-BAR = "#1a1a20"           # 状态栏（比面板明显更暗，形成可感知的一档）
-SEP = "#3a3a44"           # 分隔线
-FIELD = "#31313a"         # 输入框底色（比面板亮，保证"看得出是输入框"）
-BORDER = "#4a4c53"        # 输入框描边（对 FIELD 约 2.1:1，可见但不刺眼）
-BTN = "#2e2e36"           # 次级按钮底色
-FG = "#e8e8ec"            # 一级文字
-SUB = "#9aa0a8"           # 二级文字
-MUTED = "#7d838b"         # 三级文字（对 PANEL 约 3.6:1，可读）
-ACCENT = "#3b82f6"        # 强调色
-ACCENT_HOVER = "#4b8ef7"
-ACCENT_DIM = "#2b4a77"    # 强调色的弱化版（禁用 / 次级选中态）
+# ---------------------------------------------------------------------------
+# 统一视觉 token：3 档灰 + Telegram 蓝。
+#
+# 说明：这里刻意把原先的 BAR / RAIL / FIELD / BTN / SEP / MUTED / MAT 全部
+# 收敛为别名——界面只允许出现「石墨黑 / 面板灰 / 卡片灰 / Telegram 蓝」四种
+# 主色，减少灰阶层级后，层级靠留白与描边表达，而不是靠七八种灰。
+# ---------------------------------------------------------------------------
+BG = "#0f1014"            # 石墨黑：窗口底 / 图标栏 / 图片内衬
+PANEL = "#15161b"         # 面板灰：顶栏 / 侧栏 / 操作条 / 状态栏
+CARD = "#1b1c22"          # 卡片灰：缩略图卡 / 输入框 / 次级按钮
+CARD_HOVER = "#23252c"    # 卡片悬停
+CARD_SEL = "#173a52"      # 选中：Telegram 蓝的深色版
+BORDER = "#2a2c35"        # 唯一描边色
+FG = "#f2f3f5"            # 一级文字
+SUB = "#9ba1ab"           # 二级文字（提示 / 说明统一用它）
+ACCENT = "#2aabee"        # Telegram 蓝（唯一强调色）
+ACCENT_HOVER = "#45b8f0"
+ACCENT_DIM = "#1e5a75"    # 蓝色弱化版（禁用态）
 
-# 网格卡片（两个挑选器共用）：靠明度分档；选中 = 深蓝底 + 强调色描边 + 对勾徽标
-CARD = "#26262c"          # 卡片常态
-CARD_HOVER = "#30303a"    # 悬停
-CARD_SEL = "#2a3c5c"      # 选中（深蓝底：够醒目，又不压掉缩略图本身）
+# 兼容旧引用的别名（值全部指回上面的四主色，禁止再写独立色值）
+BAR = PANEL
+RAIL = BG
+SEP = BORDER
+FIELD = CARD
+BTN = CARD_HOVER
+MUTED = SUB
+CARD_BORDER = BORDER
+MAT = BG
 
 
 def use_clam(st: ttk.Style) -> None:
@@ -115,23 +125,44 @@ def register_common(st: ttk.Style) -> None:
                  font=(FONT, 12, "bold"))
     st.configure("Section.TLabel", background=PANEL, foreground=FG,
                  font=(FONT, 11, "bold"))
+    # 模式标识（标题旁的小胶囊）：强调色的暗底 + 亮字，低调但一眼可辨
+    st.configure("Badge.TLabel", background=ACCENT_DIM, foreground="#dbe7ff",
+                 font=(FONT, 8, "bold"), padding=(8, 2))
+    # 两段式侧栏：窄图标栏 + 展开面板
+    st.configure("Rail.TFrame", background=RAIL)
+    # 侧栏内的分区 Tab（参考图那种下划线 Tab）
+    st.configure("Tab.TLabel", background=PANEL, foreground=SUB, font=(FONT, 9))
+    st.configure("TabOn.TLabel", background=PANEL, foreground=FG,
+                 font=(FONT, 10, "bold"))
+    st.configure("TabLine.TFrame", background=ACCENT)
+    st.configure("TabLineOff.TFrame", background=PANEL)
     st.configure("Sub.TLabel", background=PANEL, foreground=SUB, font=(FONT, 9))
     st.configure("Hint.TLabel", background=PANEL, foreground=MUTED, font=(FONT, 8))
     st.configure("Status.TLabel", background=PANEL, foreground=SUB, font=(FONT, 8))
     st.configure("Count.TLabel", background=PANEL, foreground=ACCENT,
-                 font=(FONT, 10, "bold"))
+                 font=(FONT, 11, "bold"))
     st.configure("BarStatus.TLabel", background=BAR, foreground=SUB, font=(FONT, 8))
     # 网格区空状态提示（底为内容区 BG，故不随 PANEL）
-    st.configure("Empty.TLabel", background=BG, foreground=SUB, font=(FONT, 10))
+    st.configure("Empty.TLabel", background=BG, foreground=SUB, font=(FONT, 11))
     # 按钮：统一高度，压掉 clam 的立体边框
     st.configure("TButton", font=(FONT, 9), padding=(12, 6),
                  background=BTN, foreground=FG,
                  borderwidth=0, focusthickness=0, relief="flat",
                  bordercolor=BTN, lightcolor=BTN, darkcolor=BTN)
     st.map("TButton",
-           background=[("pressed", "#3a3a44"), ("active", "#383842"),
+           background=[("pressed", "#30323b"), ("active", "#2a2c34"),
                        ("disabled", PANEL)],
            foreground=[("disabled", MUTED)],
+           bordercolor=[("active", BTN)], lightcolor=[("active", BTN)],
+           darkcolor=[("active", BTN)])
+    # 图标按钮（侧栏折叠等）：更紧凑，悬停时浮出底色
+    st.configure("Icon.TButton", font=(FONT, 12), padding=(9, 3),
+                 background=PANEL, foreground=SUB,
+                 borderwidth=0, relief="flat",
+                 bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
+    st.map("Icon.TButton",
+           background=[("active", BTN), ("pressed", SEP)],
+           foreground=[("active", FG)],
            bordercolor=[("active", BTN)], lightcolor=[("active", BTN)],
            darkcolor=[("active", BTN)])
     # 主按钮
@@ -140,7 +171,7 @@ def register_common(st: ttk.Style) -> None:
                  borderwidth=0, relief="flat",
                  bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
     st.map("Accent.TButton",
-           background=[("pressed", "#2f6fd8"), ("active", ACCENT_HOVER),
+           background=[("pressed", "#1f8fcb"), ("active", ACCENT_HOVER),
                        ("disabled", ACCENT_DIM)],
            foreground=[("disabled", "#93a7c4")],
            bordercolor=[("active", ACCENT_HOVER)],
@@ -148,7 +179,7 @@ def register_common(st: ttk.Style) -> None:
            darkcolor=[("active", ACCENT_HOVER)])
     # 输入框 / 下拉框：显式压掉 clam 的浅色描边
     st.configure("TEntry", fieldbackground=FIELD, foreground=FG, insertcolor=FG,
-                 borderwidth=1, padding=5, relief="flat",
+                 borderwidth=1, padding=6, relief="flat",
                  bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     st.map("TEntry",
            fieldbackground=[("disabled", PANEL), ("focus", FIELD)],
@@ -156,7 +187,7 @@ def register_common(st: ttk.Style) -> None:
            bordercolor=[("focus", ACCENT)],
            lightcolor=[("focus", ACCENT)], darkcolor=[("focus", ACCENT)])
     st.configure("TCombobox", fieldbackground=FIELD, background=FIELD,
-                 foreground=FG, arrowcolor=SUB, borderwidth=1, padding=4,
+                 foreground=FG, arrowcolor=SUB, borderwidth=1, padding=5,
                  relief="flat", bordercolor=BORDER,
                  lightcolor=BORDER, darkcolor=BORDER)
     st.map("TCombobox",
@@ -169,7 +200,7 @@ def register_common(st: ttk.Style) -> None:
                  font=(FONT, 9), focusthickness=0, focuscolor=PANEL,
                  indicatorbackground=FIELD, indicatorforeground=ACCENT,
                  upperbordercolor=BORDER, lowerbordercolor=BORDER,
-                 indicatorsize=13)
+                 indicatorsize=14)
     st.map("TCheckbutton",
            background=[("active", PANEL)],
            foreground=[("active", FG)],

@@ -21,6 +21,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import paths
+
 APP_NAME = "tg-picker"
 MARKER_NAME = "app_location.json"
 PORTABLE_SUBDIR = "data"
@@ -36,9 +38,7 @@ _DIR: Path | None = None
 
 def program_dir() -> Path:
     """程序所在目录：源码运行时=本项目根；冻结（PyInstaller）时=exe 所在目录。"""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return paths.program_dir()
 
 
 def portable_dir() -> Path:

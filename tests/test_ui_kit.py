@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-import ui_kit
+from tgp import ui_kit
 
 
 def _close_log_handlers() -> None:

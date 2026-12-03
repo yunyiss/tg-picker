@@ -26,15 +26,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, ImageFile
 
-from i18n import t
-from ui_kit import LOG_NAME, THUMB, unique_path
+from tgp import paths
+from tgp.i18n import t
+from tgp.ui_kit import LOG_NAME, THUMB, unique_path
 
 # 缓存里可能存在"只缓存了一部分"的媒体，允许截断解码以尽量出图
 ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -102,7 +103,7 @@ def _bundled_ffmpeg() -> str:
     exe = getattr(sys, "executable", "") or ""
     if exe:
         dirs.append(Path(exe).resolve().parent)
-    dirs.append(Path(__file__).resolve().parent)
+    dirs.append(paths.program_dir())
     for d in dirs:
         for n in names:
             p = d / n
@@ -143,21 +144,62 @@ def ffmpeg_exe() -> str | None:
     return exe or None
 
 
-def make_video_thumb(data: bytes, temp_dir: Path | None = None) -> Image.Image | None:
-    """用 ffmpeg 从视频明文抽一帧并缩放，返回缩略图；失败返回 None。
-
-    **必须落临时文件**：MP4 的 moov（索引）常位于文件尾部，而 TDEF 解密后
-    的明文是完整字节流；若改用管道（pipe:0）输入，ffmpeg 无法回退 seek，
-    会报 "partial file / unspecified pixel format" 而抽帧失败。写盘后
-    ffmpeg 可以正常 seek，成功率显著提高。
-
-    临时文件用完立即删除；写入位置优先 temp_dir（便于统一清理），
-    默认用系统临时目录。
-    """
+def _extract_video_frame(tmp_path: str) -> Image.Image | None:
+    """从已落盘的视频明文里抽一帧并缩放；失败返回 None。"""
     exe = ffmpeg_exe()
-    if not exe or not data:
+    if not exe:
         return None
 
+    # 先按偏移抽帧（避开可能全黑的开头），失败再试首帧
+    for seek in (VIDEO_SEEK, None):
+        cmd = [exe, "-loglevel", "error"]
+        if seek is not None:
+            cmd += ["-ss", seek]
+        cmd += [
+            "-i", tmp_path,
+            "-frames:v", "1",
+            "-vf", f"scale={THUMB * 2}:-2:flags=bilinear",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=VIDEO_THUMB_TIMEOUT,
+                # 关键：否则 pythonw 下每个视频都会闪出一个控制台窗口
+                **_hidden_subprocess_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode != 0 or not proc.stdout:
+            continue
+        try:
+            with Image.open(io.BytesIO(proc.stdout)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
+                return im
+        except Exception:
+            continue
+    return None
+
+
+def make_video_thumb_from_chunks(chunks: Iterable[bytes],
+                                 temp_dir: Path | None = None) -> Image.Image | None:
+    """把**分块**解密出的视频明文流式写入临时文件，再抽首帧。
+
+    与 :func:`make_video_thumb` 的区别：不在内存里拼出完整明文，峰值内存
+    ≈ 单个 chunk（``iter_decrypted`` 默认 1 MiB），而不是整份视频大小。
+
+    **必须落临时文件**：MP4 的 moov（索引）常位于文件尾部；若用管道
+    （pipe:0）输入，ffmpeg 无法回退 seek，会报 "partial file /
+    unspecified pixel format" 而抽帧失败。写盘后 ffmpeg 可以正常 seek。
+
+    临时文件用完立即删除；写入位置优先 temp_dir（便于统一清理），
+    默认用系统临时目录。``chunks`` 迭代中抛异常时同样保证清理。
+    """
     tmp_path: str | None = None
     try:
         if temp_dir is not None:
@@ -168,49 +210,31 @@ def make_video_thumb(data: bytes, temp_dir: Path | None = None) -> Image.Image |
                 fd, tmp_path = tempfile.mkstemp(suffix=".mp4", prefix="vid-")
         else:
             fd, tmp_path = tempfile.mkstemp(suffix=".mp4", prefix="vid-")
+        wrote = False
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
-
-        # 先按偏移抽帧（避开可能全黑的开头），失败再试首帧
-        for seek in (VIDEO_SEEK, None):
-            cmd = [exe, "-loglevel", "error"]
-            if seek is not None:
-                cmd += ["-ss", seek]
-            cmd += [
-                "-i", tmp_path,
-                "-frames:v", "1",
-                "-vf", f"scale={THUMB * 2}:-2:flags=bilinear",
-                "-f", "image2pipe",
-                "-vcodec", "mjpeg",
-                "pipe:1",
-            ]
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    timeout=VIDEO_THUMB_TIMEOUT,
-                    # 关键：否则 pythonw 下每个视频都会闪出一个控制台窗口
-                    **_hidden_subprocess_kwargs(),
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if proc.returncode != 0 or not proc.stdout:
-                continue
-            try:
-                with Image.open(io.BytesIO(proc.stdout)) as im:
-                    im = im.convert("RGB")
-                    im.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
-                    return im
-            except Exception:
-                continue
-        return None
+            for chunk in chunks:
+                if chunk:
+                    f.write(chunk)
+                    wrote = True
+        if not wrote:
+            return None
+        return _extract_video_frame(tmp_path)
     finally:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def make_video_thumb(data: bytes, temp_dir: Path | None = None) -> Image.Image | None:
+    """用 ffmpeg 从完整视频明文抽一帧（兼容旧调用）。
+
+    大视频请改用 :func:`make_video_thumb_from_chunks`，避免整份明文驻留内存。
+    """
+    if not data:
+        return None
+    return make_video_thumb_from_chunks((data,), temp_dir=temp_dir)
 
 
 class CacheError(RuntimeError):
@@ -244,14 +268,13 @@ def find_decryptor_src() -> Path | None:
         2. 内置副本 _vendor/       ← 正常路径，保证自包含
         3. 同级 tg-scoop 检出的 src/  （旧布局，仅作开发兜底）
     """
-    here = Path(__file__).resolve().parent
     candidates: list[Path] = []
     env = os.environ.get("TG_SCOOP_SRC", "").strip()
     if env:
         candidates.append(Path(env))
     candidates += [
-        here / "_vendor",
-        here.parent / "tg-scoop" / "src",
+        paths.VENDOR_DIR,
+        paths.source_root().parent / "tg-scoop" / "src",
     ]
     for c in candidates:
         try:
@@ -708,7 +731,7 @@ def default_cache_name(ent: CacheEntry) -> str:
 class MediaItem:
     """网格中的一条**缓存**媒体（对应一个 `Tdata` 文件）。
 
-    与在线挑选器的 ``tg_picker.MediaItem`` 是同一概念、字段不同：
+    与在线挑选器的 ``tgp.core.online_core.MediaItem`` 是同一概念、字段不同：
     这里的数据来自已解密的本地缓存，故只包一层 :class:`CacheEntry`。
     """
 
@@ -777,10 +800,21 @@ def export_one(it: MediaItem, out_dir: Path, tdata: Path, passcode: str,
     if reader is None:
         reader = get_reader(tdata, passcode)
     dest = unique_path(target_dir / it.name)
-    # 分块流式写出（避免把整份明文读进内存）；输出与整份解密逐字节一致。
-    with open(dest, "wb") as f:
-        for chunk in reader.iter_decrypted(it.entry.cache_path):
-            f.write(chunk)
+    # 先写同目录临时文件，成功后原子改名：中途失败/取消时不会在输出目录
+    # 留下"看着正常、其实是半截"的坏文件（与 API 模式同一套做法）。
+    tmp = unique_path(dest.with_name(dest.name + ".part"))
+    try:
+        # 分块流式写出（避免把整份明文读进内存）；输出与整份解密逐字节一致。
+        with open(tmp, "wb") as f:
+            for chunk in reader.iter_decrypted(it.entry.cache_path):
+                f.write(chunk)
+        os.replace(tmp, dest)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
     try:
         os.utime(dest, (it.mtime, it.mtime))
     except OSError:

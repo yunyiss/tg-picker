@@ -15,8 +15,9 @@ import time
 
 import pytest
 
-import i18n
-import tg_picker as tp
+from tgp import i18n
+from tgp.core import online_core as oc
+from tgp.ui import online_app as tp
 
 
 class _FakeMsg:
@@ -81,6 +82,30 @@ def test_online_gui_builds_and_handles_messages(tk_root):
 
     assert result.get("v") == "12345", result
     app._on_close()
+
+
+@pytest.mark.gui
+def test_online_grid_virtualizes_large_lists(tk_root):
+    """API 模式只应为可见区创建单元格，不能随条目数线性增长。"""
+    app = tp.App(tk_root)
+    try:
+        for i in range(200):
+            app.items.append(tp.MediaItem(
+                msg_id=i + 1, date=datetime.datetime(2026, 10, 10),
+                kind="photo", size=1000, file_name=None,
+                mime="image/jpeg", msg=_FakeMsg()))
+        app.columns = 0
+        app.relayout()
+        created = sum(1 for it in app.items if it.cell is not None)
+        assert 0 < created < 50, f"应只创建可见单元格，实际创建 {created} 个"
+
+        # 滚到底部：早期条目应被回收，末尾条目应被渲染
+        app.canvas.yview_moveto(1.0)
+        app.relayout()
+        assert app.items[-1].cell is not None, "滚到底部后最后一条应被渲染"
+        assert app.items[0].cell is None, "滚出可见区后第一条应被回收"
+    finally:
+        app._on_close()
 
 
 def test_prompter_ask_does_not_block_event_loop():
@@ -339,20 +364,21 @@ def test_online_login_button_on_credentials_row(tk_root):
 
 
 @pytest.mark.gui
-def test_online_credentials_row_has_no_big_gap(tk_root):
-    """回归：两行各自独立子栅格——代理行很长的提示文案不应把凭据行撑出空白。
+def test_online_credentials_fields_align_vertically(tk_root):
+    """回归：登录表单改为侧栏纵向排布后，三个输入框必须同列对齐、宽度一致。
 
-    旧实现里两行共用一个栅格，代理提示横跨 api_hash 所在的列，把该列撑得很宽，
-    `api_id` 与 `api_hash` 之间因此空出一大块。
+    旧实现把凭据横排在一行里，代理行的长提示会把 `api_hash` 所在列撑宽，
+    `api_id` 与 `api_hash` 之间空出一大块；纵向排布后各字段左缘与宽度都应一致。
     """
     app = tp.App(tk_root)
     tk_root.update()                     # 需要真实几何
     row1 = app.e_api_id.master
-    labels = {str(w.cget("text")): w for w in row1.winfo_children()
-              if str(w.winfo_class()) == "TLabel"}
-    lab_hash = labels[i18n.t("online.login.api_hash")]
-    gap = lab_hash.winfo_x() - (app.e_api_id.winfo_x() + app.e_api_id.winfo_width())
-    assert 0 <= gap < 40, f"api_id 与 api_hash 之间不应有大片空白（实际 {gap}px）"
+    assert app.e_api_hash.master is row1 and app.e_phone.master is row1
+    xs = {app.e_api_id.winfo_x(), app.e_api_hash.winfo_x(), app.e_phone.winfo_x()}
+    assert len(xs) == 1, f"三个凭据输入框应左对齐（实际 x={xs}）"
+    widths = {app.e_api_id.winfo_width(), app.e_api_hash.winfo_width(),
+              app.e_phone.winfo_width()}
+    assert len(widths) == 1, f"三个凭据输入框应等宽（实际 {widths}）"
     app._on_close()
 
 
@@ -397,13 +423,13 @@ def test_mask_proxy_hides_credentials():
 
 def test_harden_session_file_permissions(tmp_path, monkeypatch):
     """会话文件等同登录凭证：写入后应把权限收到 0600（POSIX 可验证；Windows 为 no-op）。"""
-    monkeypatch.setattr(tp, "SESSION_PATH", str(tmp_path / "tg_picker_session"))
-    tp.harden_session_file()                      # 文件不存在时不应报错
+    monkeypatch.setattr(oc, "SESSION_PATH", str(tmp_path / "tg_picker_session"))
+    oc.harden_session_file()                      # 文件不存在时不应报错
 
     sess = tmp_path / "tg_picker_session.session"
     sess.write_text("x", encoding="utf-8")
     sess.chmod(0o644)
-    tp.harden_session_file()
+    oc.harden_session_file()
     assert sess.exists(), "收权限不应影响文件本身"
     if os.name == "posix":
         assert stat.S_IMODE(sess.stat().st_mode) == 0o600, "会话文件权限应收到 0600"

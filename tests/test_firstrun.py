@@ -8,8 +8,8 @@ import tkinter as tk
 
 import pytest
 
-import app_paths
-import firstrun
+from tgp import app_paths
+from tgp.ui import firstrun
 
 
 @pytest.fixture(autouse=True)

@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import tkinter as tk
 
-import app_paths
-import i18n
-from i18n import t
-from ui_kit import FONT
-from ui_style import ACCENT, BG, CARD, CARD_HOVER, FG, SUB
+from tgp import app_paths, i18n
+from tgp.i18n import t
+from tgp.ui.style import ACCENT, BG, CARD, CARD_HOVER, FG, SUB
+from tgp.ui_kit import FONT
 
 # 配色与启动器、两个模式界面共用 ui_style 的同一套色板（原先此处另抄了一份，
 # 有随 ui_style 调整而漂移的风险，故收敛掉）。

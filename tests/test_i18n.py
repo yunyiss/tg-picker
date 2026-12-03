@@ -11,11 +11,13 @@ from pathlib import Path
 
 import pytest
 
-import i18n
+from tgp import i18n
 
 HERE = Path(__file__).resolve().parent.parent
-SOURCES = ["launcher.py", "cache_picker.py", "tg_picker.py", "cache_source.py",
-           "firstrun.py", "ui_kit.py", "ui_lang.py"]
+SOURCES = ["tgp/ui/launcher.py", "tgp/ui/cache_app.py", "tgp/ui/online_app.py",
+           "tgp/core/online_core.py", "tgp/core/cache_source.py",
+           "tgp/ui/firstrun.py", "tgp/ui/shell.py", "tgp/ui_kit.py",
+           "tgp/ui/lang.py"]
 # 键名形如 ns.sub.sub：小写字母开头、点分
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 # 源码里的 t("key") 调用
@@ -86,7 +88,7 @@ def test_source_coverage():
     ]
     assert not unused, f"资源键未被任何源码引用（疑似拼写错误或废弃）：{unused}"
     # 动态拼接键
-    import cache_picker as cp
+    from tgp.ui import cache_app as cp
     for key in ([f"sort.{k}" for k in cp.SORT_KEYS]
                 + [f"kind.{k}" for k in KIND_KEYS]
                 + [f"gear.{k}" for k in cp.GEAR_KEYS]):
@@ -174,7 +176,7 @@ def _collect_texts(app, extra: list[str]) -> list[str]:
 @pytest.mark.gui
 def test_cache_app_has_no_chinese_in_english_mode(tk_root):
     """英文模式下，缓存挑选器的控件树 + 下拉框 + Canvas 角标不得残留中文。"""
-    import cache_picker as cp
+    from tgp.ui import cache_app as cp
 
     app = cp.CacheApp(tk_root)
     app.e_tdata.delete(0, "end")       # 避免本机路径干扰文本扫描
@@ -193,7 +195,7 @@ def test_cache_app_has_no_chinese_in_english_mode(tk_root):
 @pytest.mark.gui
 def test_online_app_has_no_chinese_in_english_mode(tk_root):
     """英文模式下，在线挑选器的控件树 + 下拉框不得残留中文。"""
-    import tg_picker as tp
+    from tgp.ui import online_app as tp
 
     app = tp.App(tk_root)
     app.e_out.delete(0, "end")         # 输出目录里是路径，不含界面文案

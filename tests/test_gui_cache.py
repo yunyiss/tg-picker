@@ -14,12 +14,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageTk
 
-import cache_picker as cp
-import cache_source as cs
-import i18n
-import ui_kit
+from tgp import i18n, ui_kit
+from tgp.core import cache_source as cs
+from tgp.ui import cache_app as cp
 
 # 阈值：单次可视区刷新耗时上限（毫秒）与图元池上限
 MAX_REFRESH_MS = 60
@@ -383,6 +382,37 @@ def test_gear_change_does_not_strand_pending_thumbnails(tk_root):
         f"改档位后缩略图卡死：thumbs={sorted(app.thumb_mem)} "
         f"pending={sorted(app.thumb_pending)} failed={sorted(app.thumb_failed)}"
     )
+    app._on_close()
+
+
+@pytest.mark.gui
+def test_hover_does_not_hide_existing_thumbnail(tk_root):
+    """回归：悬停只改卡片底色，**不得**重画缩略图。
+
+    旧实现悬停时调用整卡重绘（``_place_cell``），会重新查缩略图缓存；缓存一时
+    缺失（淘汰 / 正在换列表等）就会把已经显示出来的图片盖掉。这里模拟"卡片已
+    显示图片、但内存缓存恰好没有该下标"的情况，断言悬停后图片仍在。
+    """
+    i18n.set_language("zh")
+    app = cp.CacheApp(tk_root)
+    app.items = [_minimal_item("a"), _minimal_item("b")]
+    app.all_items = list(app.items)
+    app.root.update()
+    app.refresh_view()
+
+    photo = ImageTk.PhotoImage(Image.new("RGB", (140, 140), (200, 30, 30)))
+    app.thumb_mem[0] = photo
+    app.refresh_view()
+    cell = app.cells_by_slot[0]
+    assert app.canvas.itemcget(cell["img"], "state") == "normal"
+
+    # 缓存暂时缺失（模拟淘汰 / 列表切换瞬间），但卡片此刻仍显示着图片
+    app.thumb_mem.pop(0, None)
+    app._on_motion(SimpleNamespace(x=app.grid.x0 + 5, y=app.grid.pad + 5))
+
+    cell = app.cells_by_slot[0]
+    assert app.canvas.itemcget(cell["img"], "state") == "normal", "悬停不应把缩略图藏掉"
+    assert cell.get("photo") is photo, "悬停不应改动图片引用"
     app._on_close()
 
 

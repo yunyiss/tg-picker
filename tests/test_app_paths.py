@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-import app_paths
+from tgp import app_paths
 
 
 @pytest.fixture(autouse=True)
@@ -84,8 +84,8 @@ def test_export_dir_helper_lives_under_data_dir(tmp_path, monkeypatch):
 
 def test_both_modes_share_default_export_dir():
     """API 与缓存模式解析出的默认导出目录必须**同一个**。"""
-    import cache_picker as cp
-    import tg_picker as tp
+    from tgp.ui import cache_app as cp
+    from tgp.ui import online_app as tp
 
     assert cp.EXPORT_DIR == tp.DEFAULT_OUT, "两个模式的默认保存目录必须一致"
     assert cp.EXPORT_DIR.name == app_paths.EXPORT_SUBDIR

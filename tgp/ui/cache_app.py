@@ -19,7 +19,6 @@ import concurrent.futures
 import logging
 import os
 import queue
-import shutil
 import sys
 import threading
 import time
@@ -32,18 +31,46 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-import app_paths
-import cache_source as cs
-import firstrun
-import i18n
-import ui_kit
-import ui_style
-from cache_source import MediaItem, export_one, save_items
-from i18n import t
-from ui_kit import (
+from tgp import app_paths, i18n, ui_kit
+from tgp.core import cache_source as cs
+from tgp.core.cache_service import (
+    EXPORT_DIR,
+    INDEX_PATH,
+    THUMB_DIR,
+    VIDEO_TMP_DIR,
+    cache_bytes,
+    clean_cache,
+    load_cache,
+    load_config,
+    save_config,
+)
+from tgp.core.cache_source import MediaItem, export_one, save_items
+from tgp.i18n import t
+from tgp.ui import firstrun
+from tgp.ui import style as ui_style
+from tgp.ui.card_renderer import CardRenderer, info_parts
+from tgp.ui.lang import LangMixin
+from tgp.ui.shell import apply_default_geometry, build_shell
+from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
+    ACCENT,
+    ACCENT_HOVER,
+    BG,
+    BTN,
+    CARD,
+    CARD_BORDER,
+    CARD_HOVER,
+    CARD_SEL,
+    FG,
+    FIELD,
+    PANEL,
+    SUB,
+)
+from tgp.ui.virtual_grid import VirtualThumbGrid
+from tgp.ui.widgets import PillButton
+from tgp.ui_kit import (  # noqa: F401 - 一致性测试直接读取
     CARD_H,
     CARD_W,
-    CORNER,
+    CORNER,  # noqa: F401 - 一致性测试直接读取
     FONT,
     GAP,
     IMG_BOX,
@@ -59,32 +86,10 @@ from ui_kit import (
     gear_workers,
     human_size,
     recommended_workers,
-    rounded_pts,
     video_placeholder,
 )
-from ui_lang import LangMixin
-from ui_style import (
-    ACCENT,
-    ACCENT_HOVER,
-    BG,
-    BTN,
-    CARD,
-    CARD_HOVER,
-    CARD_SEL,
-    FG,
-    FIELD,
-    PANEL,
-    SUB,
-)
 
-HERE = Path(__file__).resolve().parent
-# 运行时产物统一落在「数据目录」（便携=程序旁 data/，否则用户目录；见 app_paths）
-DATA_DIR = app_paths.data_dir()
-CONFIG_PATH = DATA_DIR / "cache_config.json"
-THUMB_DIR = DATA_DIR / "cache_thumbs"
-INDEX_PATH = DATA_DIR / "cache_index.json"
-VIDEO_TMP_DIR = DATA_DIR / "tmp_video"   # 视频抽帧的临时目录（用完即删）
-EXPORT_DIR = app_paths.export_dir()      # 默认导出目录：与 API 模式共用同一个
+HERE = app_paths.program_dir()
 
 # 日志：三个入口共用同一个 logger（输出落到数据目录的 logs/，见 ui_kit.enable_file_log）。
 # 缩略图在后台线程按需生成，个别"体积过大"等异常必须在日志里留痕，否则用户无从排查。
@@ -153,74 +158,8 @@ assert 8 + IMG_BOX + 6 + 17 + 6 <= CARD_H, "CARD_H 容不下图片与信息行"
 
 
 # ---------------------------------------------------------------------------
-# 读取缓存（纯函数，便于自检；每条的挑选/保存见 cache_source）
+# 读取缓存 / 清理 / 配置：已下沉到 cache_service（无 Tk 依赖）
 # ---------------------------------------------------------------------------
-def load_cache(tdata: Path, passcode: str, progress_cb=None, cancel_event=None,
-               exts: tuple[str, ...] | None = None, workers: int = 1):
-    """读取并解析缓存，返回 (条目, 统计)。
-
-    ``exts`` 为可选的输出格式过滤（扩展名集合，None=不过滤），只在嗅探命中后
-    按格式早停；``workers`` 为读盘/解密的并发线程数（来自界面「性能档位」）。
-    两者均见 :func:`cache_source.prepare`。
-    """
-    return cs.prepare(
-        tdata=tdata,
-        passcode=passcode,
-        index_path=INDEX_PATH,
-        thumb_dir=THUMB_DIR,
-        progress_cb=progress_cb,
-        cancel_event=cancel_event,
-        exts=exts,
-        workers=workers,
-    )
-
-
-def cache_artifacts() -> list[Path]:
-    """本工具产生的、**可安全删除且会自动重建**的缓存路径。
-
-    只包含缩略图缓存、索引、抽帧临时目录——用户自己保存出来的媒体绝不在此列。
-    """
-    return [THUMB_DIR, INDEX_PATH, VIDEO_TMP_DIR]
-
-
-def cache_bytes(paths: list[Path] | None = None) -> int:
-    """统计上述缓存占用的字节数（目录递归累加）。"""
-    total = 0
-    for p in (cache_artifacts() if paths is None else paths):
-        p = Path(p)
-        try:
-            if p.is_dir():
-                total += sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
-            elif p.is_file():
-                total += p.stat().st_size
-        except OSError:
-            continue
-    return total
-
-
-def clean_cache() -> int:
-    """删除缓存并返回释放的字节数；单个路径删失败不影响其它。"""
-    freed = cache_bytes()
-    for p in cache_artifacts():
-        p = Path(p)
-        try:
-            if p.is_dir():
-                shutil.rmtree(p, ignore_errors=True)
-            elif p.is_file():
-                p.unlink()
-        except OSError:
-            continue
-    return freed
-
-
-def load_config() -> dict:
-    """读取本工具的本地配置（路径固定为 cache_config.json）。"""
-    return ui_kit.load_config(CONFIG_PATH)
-
-
-def save_config(data: dict) -> None:
-    """把配置合并写回 cache_config.json（失败只告警，不影响运行）。"""
-    ui_kit.save_config(CONFIG_PATH, data)
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +172,16 @@ class CacheApp(LangMixin):
     """
 
     _lang_box_style = "Panel.TFrame"     # 语言按钮所在容器的 ttk 样式
+
+    @property
+    def cell_pool(self) -> list[dict]:
+        """可见区图元池（由共享 VirtualThumbGrid 管理）。"""
+        return self.grid.pool  # type: ignore[union-attr]
+
+    @property
+    def cells_by_slot(self) -> dict[int, dict]:
+        """条目下标 → 当前占用它的单元格。"""
+        return self.grid.cells_by_slot  # type: ignore[union-attr]
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -262,13 +211,11 @@ class CacheApp(LangMixin):
         self.video_ph: ImageTk.PhotoImage | None = None
         self.thumbs_ready = 0
 
-        # Canvas 图元池
-        self.cell_pool: list[dict] = []
-        self.cells_by_slot: dict[int, dict] = {}
+        # Canvas 图元池 / 网格索引统一由 VirtualThumbGrid 管理（见 _build_grid）
+        self.renderer: CardRenderer | None = None
+        self.grid: VirtualThumbGrid | None = None
         self.hover_slot: int | None = None
         self._last_scrollregion: tuple | None = None
-        self._grid_x0 = PAD       # 网格水平居中偏移
-        self._text_w_cache: dict[str, int] = {}   # 文字宽度测量缓存
 
         # 忽略程序自身触发的滚动回调，避免递归刷新
         self._suppress = False
@@ -282,18 +229,22 @@ class CacheApp(LangMixin):
         self._init_lang_support()
 
         root.title(_app_title())
-        root.geometry("1280x880")
-        root.minsize(1020, 680)
+        apply_default_geometry(root)
         root.configure(bg=BG)
 
         self._build_style()
-        self._build_header()
-        self._build_setup()
-        self._build_toolbar()
-        # 先占好底部（side=bottom），网格再填满中间剩余空间
-        self._build_statusbar()
-        self._build_bottombar()
-        self._build_grid()
+        # 工作台外壳：顶栏 / 左侧栏 / 右侧命令栏 + 网格 + 操作条 / 状态栏
+        self.shell = build_shell(
+            self, title_key="app.short_title", badge_key="app.cache_badge")
+        self.shell.build_tabs(self, [
+            ("cache.tab.cache", self._build_setup),
+            ("cache.tab.filter", self._build_toolbar),
+        ])
+        self.shell.add_rail_item("▦", 0)     # 缓存与设置
+        self.shell.add_rail_item("☰", 1)     # 筛选与选择
+        self._build_commandbar(self.shell.commandbar)
+        self._build_bottombar(self.shell.actionbar)
+        self._build_grid(self.shell.grid_host)
         self._load_config()
         self.update_count()          # 让计数/主按钮/视图概览在首次也在正确语言下
 
@@ -323,7 +274,7 @@ class CacheApp(LangMixin):
         # 分段按钮（替代 clam 无法配色的单选钮）：未选=平底，选中=蓝色实底
         ui_style.segmented_buttons(
             st, base_bg=BTN, base_fg=SUB, hover_bg="#383842", hover_fg=FG,
-            accent=ACCENT, accent_hover=ACCENT_HOVER, padding=(14, 5))
+            accent=ACCENT, accent_hover=ACCENT_HOVER, padding=(16, 6))
 
     @staticmethod
     def _style_scrollbars(st: ttk.Style) -> None:
@@ -369,135 +320,129 @@ class CacheApp(LangMixin):
                 self._canvas_cfg(cell, "tag_txt", text=t("cell.video_tag"))
         self.update_count()                # 计数 + 主按钮 + 视图概览
 
-    def _build_header(self) -> None:
-        # padding 左缘与设置区/底栏标签对齐（同为 16）
-        bar = ttk.Frame(self.root, style="Panel.TFrame", padding=(16, 8, 16, 4))
-        bar.pack(fill="x", side="top")
-        # 语言切换独占最右（视图概览已下移到操作条第 2 行，见 _build_bottombar）
-        self._build_lang_switch(bar)
-        self._T(ttk.Label(bar, style="Title.TLabel"), "app.cache_title").pack(side="left")
-        self._divider()
+    # ---------- 数据源设置（侧边栏）----------
+    def _build_setup(self, parent) -> None:
+        """数据源与扫描设置：全部收进左侧栏，纵向排布，网格不再被表单挤压。"""
+        wrap = ttk.Frame(parent, style="Panel.TFrame")
+        wrap.pack(fill="x")
+        # 数据源：标签在输入框上方（侧栏较窄，横排会把输入框压没）
+        self._T(ttk.Label(wrap, style="Sub.TLabel"),
+                "cache.setup.tdata_label").pack(anchor="w")
+        r = ttk.Frame(wrap, style="Panel.TFrame")
+        r.pack(fill="x", pady=(4, 12))
+        self.e_tdata = ttk.Entry(r)
+        self.e_tdata.pack(side="left", fill="x", expand=True)
+        self._T(PillButton(r, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_browse),
+                "common.browse").pack(side="left", padx=(6, 0))
 
-    # ---------- 数据源设置 ----------
-    def _build_setup(self) -> None:
-        wrap = ttk.Frame(self.root, style="Panel.TFrame", padding=(16, 8, 16, 6))
-        wrap.pack(fill="x", side="top")
-        # 分区标题：与 API 模式的「① 登录」「② 选择聊天与筛选」同款、同编号风格
-        self._T(ttk.Label(wrap, style="Section.TLabel"), "cache.setup.title").pack(
-            anchor="w", pady=(0, 6))
+        self._T(ttk.Label(wrap, style="Sub.TLabel"),
+                "cache.setup.passcode_label").pack(anchor="w")
+        self.e_pass = ttk.Entry(wrap, show="*")
+        self.e_pass.pack(fill="x", pady=(4, 12))
 
-        # 第一行：数据源 + 主操作（统一 8px 间距节奏）
-        r1 = ttk.Frame(wrap, style="Panel.TFrame")
-        r1.pack(fill="x")
-        self._T(ttk.Label(r1, style="Sub.TLabel", width=14),
-                "cache.setup.tdata_label").pack(side="left")
-        self.e_tdata = ttk.Entry(r1)
-        self.e_tdata.pack(side="left", fill="x", expand=True, padx=(8, 8))
-        self._T(ttk.Button(r1, command=self.on_browse), "common.browse").pack(side="left")
-        self.b_scan = self._T(
-            ttk.Button(r1, style="Accent.TButton", command=self.on_load),
-            "cache.setup.scan_btn")
-        self.b_scan.pack(side="left", padx=(8, 0))
-
-        # 第二行：可选密码 + 只读提示（提示只在此处出现一次）
-        r2 = ttk.Frame(wrap, style="Panel.TFrame")
-        r2.pack(fill="x", pady=(8, 0))
-        self._T(ttk.Label(r2, style="Sub.TLabel", width=14),
-                "cache.setup.passcode_label").pack(side="left")
-        self.e_pass = ttk.Entry(r2, width=16, show="*")
-        self.e_pass.pack(side="left", padx=(8, 8))
-        self.b_reload = self._T(ttk.Button(r2, command=self.on_reload),
-                                "cache.setup.rescan_btn")
-        self.b_reload.pack(side="left")
-        self.b_clean = self._T(ttk.Button(r2, command=self.on_clean_cache),
-                               "cache.setup.clean_btn")
-        self.b_clean.pack(side="left", padx=(8, 0))
-        self._T(ttk.Label(r2, style="Hint.TLabel"), "cache.setup.hint").pack(
-            side="left", padx=(12, 0))
-
-        # 第三行：输出类型（**扫描格式**）——9 个勾选框，默认全勾（与上游一致）。
+        # 输出类型（**扫描格式**）——9 个勾选框，默认全勾（与上游一致）。
         # 未勾选的格式在扫描时被早停跳过，不参与解密/缩略图，也不会出现在网格里。
-        r3 = ttk.Frame(wrap, style="Panel.TFrame")
-        r3.pack(fill="x", pady=(8, 0))
-        self._T(ttk.Label(r3, style="Sub.TLabel", width=14),
-                "cache.setup.formats_label").pack(side="left", anchor="n")
+        self._T(ttk.Label(wrap, style="Sub.TLabel"),
+                "cache.setup.formats_label").pack(anchor="w")
+        fmt = ttk.Frame(wrap, style="Panel.TFrame")
+        fmt.pack(fill="x", pady=(4, 10))
         # 「全选」框：三态显示（全选 "1" / 半选 "" / 全不选 "0"），随各格式勾选实时同步。
         # ttk::checkbutton 在 Tk 8.6 不支持三态，故这一个用经典 tk.Checkbutton
         # （配色与相邻的 ttk 复选框对齐，视觉上保持一致）。
         self.v_all = tk.StringVar(value="1")
         self.cb_all = self._T(
-            tk.Checkbutton(r3, variable=self.v_all, onvalue="1", offvalue="0",
+            tk.Checkbutton(fmt, variable=self.v_all, onvalue="1", offvalue="0",
                            tristatevalue="", command=self.on_toggle_all,
                            bg=PANEL, fg=FG, activebackground=PANEL,
                            activeforeground=FG, selectcolor=FIELD,
                            font=(FONT, 9), highlightthickness=0, bd=0,
                            relief="flat"),
             "common.select_all")
-        self.cb_all.pack(side="left", anchor="n", padx=(0, 14))
-        grid = ttk.Frame(r3, style="Panel.TFrame")
-        grid.pack(side="left")
+        self.cb_all.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
         self.v_formats: dict[str, tk.BooleanVar] = {}
         for i, ext in enumerate(FORMATS):
             var = tk.BooleanVar(value=True)
-            ttk.Checkbutton(grid, text=ext.lstrip("."), variable=var,
+            ttk.Checkbutton(fmt, text=ext.lstrip("."), variable=var,
                             style="TCheckbutton").grid(
-                row=i // 5, column=i % 5, sticky="w", padx=(0, 12), pady=1)
+                row=1 + i // 3, column=i % 3, sticky="w", padx=(0, 12), pady=1)
             self.v_formats[ext] = var
             var.trace_add("write", self._sync_all_state)   # 单个变更 → 同步全选框
-        self._divider()
 
-    # ---------- 筛选栏 ----------
-    def _build_toolbar(self) -> None:
-        wrap = ttk.Frame(self.root, style="Panel.TFrame", padding=(16, 6, 16, 6))
-        wrap.pack(fill="x", side="top")
-        # 分区标题：与 API 模式同款（Section.TLabel / ① ② 编号）
-        self._T(ttk.Label(wrap, style="Section.TLabel"),
-                "cache.toolbar.title").pack(anchor="w", pady=(0, 6))
+        self.b_scan = self._T(
+            PillButton(wrap, variant="primary", command=self.on_load),
+            "cache.setup.scan_btn")
+        self.b_scan.pack(fill="x", pady=(0, 6))
+        r2 = ttk.Frame(wrap, style="Panel.TFrame")
+        r2.pack(fill="x")
+        self.b_reload = self._T(
+            PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
+                       command=self.on_reload), "cache.setup.rescan_btn")
+        self.b_reload.pack(side="left", fill="x", expand=True)
+        self.b_clean = self._T(
+            PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
+                       command=self.on_clean_cache), "cache.setup.clean_btn")
+        self.b_clean.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self._T(ttk.Label(wrap, style="Hint.TLabel", wraplength=250,
+                          justify="left"), "cache.setup.hint").pack(
+            anchor="w", pady=(8, 0))
 
-        row = ttk.Frame(wrap, style="Panel.TFrame")
-        row.pack(fill="x")
+    # ---------- 筛选栏（侧边栏）----------
+    def _build_toolbar(self, parent) -> None:
+        wrap = ttk.Frame(parent, style="Panel.TFrame")
+        wrap.pack(fill="x")
+        grid = ttk.Frame(wrap, style="Panel.TFrame")
+        grid.pack(fill="x")
+        grid.columnconfigure(1, weight=1)
 
         # 导出内容：下拉（内部键 all/image/video，文案随语言变化）。
         # 决定**预览显示与导出**的范围（扫描范围由上面的「输出类型」复选决定）。
-        self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.export_label").pack(side="left")
+        self._T(ttk.Label(grid, style="Sub.TLabel"),
+                "cache.toolbar.export_label").grid(
+            row=0, column=0, sticky="w", pady=3)
         self.v_kind = tk.StringVar(value="all")
-        self.cb_kind = ttk.Combobox(row, width=10, state="readonly",
+        self.cb_kind = ttk.Combobox(grid, state="readonly",
                                     values=[t(f"kind.{k}") for k in KIND_VALUES])
         self.cb_kind.set(t("kind.all"))
-        self.cb_kind.pack(side="left", padx=(8, 20))
+        self.cb_kind.grid(row=0, column=1, sticky="we", padx=(8, 0), pady=3)
         self.cb_kind.bind("<<ComboboxSelected>>", lambda e: self.on_kind_change())
 
-        self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.sort_label").pack(side="left")
         # 排序用**内部键**驱动逻辑，下拉里显示的是随语言变化的文案
+        self._T(ttk.Label(grid, style="Sub.TLabel"),
+                "cache.toolbar.sort_label").grid(
+            row=1, column=0, sticky="w", pady=3)
         self.v_sort = tk.StringVar(value="date_desc")
         self.cb_sort = ttk.Combobox(
-            row, width=18, state="readonly",
+            grid, state="readonly",
             values=[t(f"sort.{k}") for k in SORT_KEYS],
         )
         self.cb_sort.set(t("sort.date_desc"))
-        self.cb_sort.pack(side="left", padx=(8, 20))
+        self.cb_sort.grid(row=1, column=1, sticky="we", padx=(8, 0), pady=3)
         self.cb_sort.bind("<<ComboboxSelected>>", lambda e: self.on_sort_change())
 
         # 性能档位：下拉，控制后台缩略图工作线程数（内部键 conservative/balanced/turbo）
-        self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.gear_label").pack(side="left")
+        self._T(ttk.Label(grid, style="Sub.TLabel"),
+                "cache.toolbar.gear_label").grid(
+            row=2, column=0, sticky="w", pady=3)
         self.v_gear = tk.StringVar(value="balanced")
-        self.cb_gear = ttk.Combobox(row, width=16, state="readonly",
+        self.cb_gear = ttk.Combobox(grid, state="readonly",
                                     values=self._gear_labels())
         self.cb_gear.set(self._gear_label("balanced"))
-        self.cb_gear.pack(side="left", padx=(8, 0))
+        self.cb_gear.grid(row=2, column=1, sticky="we", padx=(8, 0), pady=3)
         self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
 
-        # 搜索靠右，与筛选区分开
-        self._T(ttk.Button(row, command=self.on_clear_search),
-                "cache.toolbar.clear_search").pack(side="right")
-        self.e_search = ttk.Entry(row, width=22)
-        self.e_search.pack(side="right", padx=(8, 8))
-        self.e_search.bind("<KeyRelease>", self._on_search_key)
+    # ---------- 命令栏（搜索）----------
+    def _build_commandbar(self, parent) -> None:
+        row = ttk.Frame(parent, style="Panel.TFrame")
+        row.pack(fill="x")
         self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.search_label").pack(side="right")
+                "cache.toolbar.search_label").pack(side="left")
+        self._T(PillButton(row, variant="ghost", font_size=9,
+                           padx=10, pady=5, command=self.on_clear_search),
+                "cache.toolbar.clear_search").pack(side="right")
+        self.e_search = ttk.Entry(row)
+        self.e_search.pack(side="left", fill="x", expand=True, padx=(8, 8))
+        self.e_search.bind("<KeyRelease>", self._on_search_key)
 
     # ---------- 性能档位 ----------
     def _gear_workers(self, key: str) -> int:
@@ -593,9 +538,9 @@ class CacheApp(LangMixin):
         self._sync_all_state()
 
     # ---------- 底部操作条 ----------
-    def _build_bottombar(self) -> None:
-        wrap = ttk.Frame(self.root, style="Panel.TFrame", padding=(16, 8, 16, 8))
-        wrap.pack(fill="x", side="bottom")
+    def _build_bottombar(self, parent) -> None:
+        wrap = ttk.Frame(parent, style="Panel.TFrame")
+        wrap.pack(fill="x")
 
         # 第一行：保存目标（与 API 模式操作条第 1 行同一版式）
         r1 = ttk.Frame(wrap, style="Panel.TFrame")
@@ -604,11 +549,14 @@ class CacheApp(LangMixin):
                 "cache.bottom.out_label").pack(side="left")
         self.e_out = ttk.Entry(r1)
         self.e_out.pack(side="left", fill="x", expand=True, padx=(8, 8))
-        self._T(ttk.Button(r1, command=self.on_pick_out), "common.browse").pack(
-            side="left", padx=(0, 8))
+        self._T(PillButton(r1, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_pick_out),
+                "common.browse").pack(side="left", padx=(0, 8))
         # 打开目录：用系统文件管理器打开「保存到」目录（失败时回退复制路径）
-        self.b_open = self._T(ttk.Button(r1, command=self.on_open_dir),
-                              "common.open_dir")
+        self.b_open = self._T(
+            PillButton(r1, variant="secondary", font_size=9,
+                       padx=12, pady=5, command=self.on_open_dir),
+            "common.open_dir")
         self.b_open.pack(side="left")
 
         # 第二行：计数 + 选择操作（左）｜按日期分文件夹 + 主按钮 + 取消（右）
@@ -616,31 +564,37 @@ class CacheApp(LangMixin):
         r2.pack(fill="x", pady=(8, 0))
         # l_count / b_save 的文本由 update_count() 拥有，故用 t() 设初值但不登记
         self.l_count = ttk.Label(r2, text=t("common.count_none"),
-                                 style="Count.TLabel", width=26)
-        self.l_count.pack(side="left", padx=(0, 12))
-        # 视图概览（当前筛选下 显示 / 总数）：紧挨「已选」并排；固定宽度以免切筛选时
-        # 右侧按钮左右抖动。空列表时留空（与 API 模式同款）。
-        self.l_overview = ttk.Label(r2, text="", style="Status.TLabel",
-                                    width=18, anchor="w")
-        self.l_overview.pack(side="left", padx=(0, 12))
-        self._T(ttk.Button(r2, command=self.on_select_all), "common.select_all").pack(
-            side="left", padx=(0, 8))
-        self._T(ttk.Button(r2, command=self.on_invert), "common.invert").pack(
-            side="left", padx=(0, 8))
-        self._T(ttk.Button(r2, command=self.on_clear_sel), "common.clear_sel").pack(side="left")
+                                 style="Count.TLabel")
+        self.l_count.pack(side="left", padx=(0, 10))
+        # 视图概览（当前筛选下 显示 / 总数）：紧挨「已选」并排；不设固定宽度，
+        # 否则在高 DPI 下会把右侧按钮挤到看不见（字符宽度会随缩放放大）。
+        self.l_overview = ttk.Label(r2, text="", style="Status.TLabel", anchor="w")
+        self.l_overview.pack(side="left", padx=(0, 10))
+        self._T(PillButton(r2, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_select_all),
+                "common.select_all").pack(side="left", padx=(0, 6))
+        self._T(PillButton(r2, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_invert),
+                "common.invert").pack(side="left", padx=(0, 6))
+        self._T(PillButton(r2, variant="secondary", font_size=9,
+                           padx=12, pady=5, command=self.on_clear_sel),
+                "common.clear_sel").pack(side="left")
         # 右侧：取消 / 主按钮 / 本模式特有的「按日期分文件夹」（自右向左 pack）
-        self.b_cancel = self._T(ttk.Button(r2, command=self.on_cancel, state="disabled"),
-                                "common.cancel")
+        self.b_cancel = self._T(
+            PillButton(r2, variant="secondary", font_size=9, padx=12, pady=5,
+                       state="disabled", command=self.on_cancel),
+            "common.cancel")
         self.b_cancel.pack(side="right")
-        self.b_save = ttk.Button(r2, text=t("cache.bottom.save_none"), style="Accent.TButton",
-                                 command=self.on_save)
-        self.b_save.pack(side="right", padx=(0, 8))
+        self.b_save = PillButton(r2, text=t("cache.bottom.save_none"),
+                                 variant="primary", command=self.on_save)
+        self.b_save.pack(side="right", padx=(0, 6))
         self.v_bydate = tk.BooleanVar(value=False)
         self._T(ttk.Checkbutton(r2, variable=self.v_bydate),
-                "cache.bottom.bydate").pack(side="right", padx=(0, 16))
+                "cache.bottom.bydate").pack(side="right", padx=(0, 12))
 
-    def _build_grid(self) -> None:
-        wrap = ttk.Frame(self.root, padding=(16, 6, 8, 6))
+    def _build_grid(self, parent) -> None:
+        parent.pack(fill="both", expand=True)
+        wrap = ttk.Frame(parent)
         wrap.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0)
         vbar = ttk.Scrollbar(wrap, orient="vertical", command=self._on_scrollbar)
@@ -657,23 +611,25 @@ class CacheApp(LangMixin):
         self.canvas.bind("<Button-4>", lambda e: self._scroll_units(-3))
         self.canvas.bind("<Button-5>", lambda e: self._scroll_units(3))
 
+        # 卡片绘制与虚拟化网格：与 API 模式共用同一份实现
+        self.renderer = CardRenderer(self.canvas)
+        self.grid = VirtualThumbGrid(
+            self.canvas,
+            card_w=CARD_W, card_h=CARD_H, gap=GAP, pad=PAD,
+            create_cell=self._new_cell,
+            place_cell=self._place_cell,
+            hide_cell=self._hide_cell,
+            get_slot=lambda cell: cell["slot"],
+            set_slot=lambda cell, slot: cell.__setitem__("slot", slot),
+            on_region=self._set_region,
+        )
+
         # 空状态：无内容时在网格区居中显示的内联提示（与 API 模式同一风格）
         self.l_empty = self._T(
             ttk.Label(self.canvas, style="Empty.TLabel", justify="center"),
             "cache.empty_hint")
         self._empty_shown = False
         self._update_empty_hint()
-
-    def _build_statusbar(self) -> None:
-        # 状态栏底色与 API 模式一致（BAR）；状态在右、进度在左
-        wrap = ttk.Frame(self.root, style="Bar.TFrame", padding=(16, 5, 16, 5))
-        wrap.pack(fill="x", side="bottom")
-        self.l_status = ttk.Label(wrap, text=t("common.ready"), style="BarStatus.TLabel")
-        self.l_status.pack(side="right")
-        # 进度条只在任务进行时出现，常态不占位（避免"像个空输入框"）
-        self.pb = ttk.Progressbar(wrap, mode="determinate", maximum=100,
-                                  style=ui_style.PROGRESS_STYLE)
-        self._pb_visible = False
 
     def _show_progress(self, value: float | None = None) -> None:
         """显示进度条（并可选设值）。"""
@@ -868,14 +824,11 @@ class CacheApp(LangMixin):
         freed = clean_cache()
         # 顺序很关键：先隐藏图元（解除 Canvas 对 Tk 图像的引用）再丢弃内存缩略图，
         # 反了会留下悬空引用，之后 itemconfigure 会持续报 image doesn't exist。
-        for cell in self.cell_pool:
-            self._hide_cell(cell)
-        self.cells_by_slot.clear()
+        self.grid.clear()  # type: ignore[union-attr]
         self.thumb_mem.clear()
         self.thumb_pending.clear()
         self.thumb_failed.clear()
         self.thumbs_ready = 0
-        self._text_w_cache.clear()
         self.refresh_view()          # 可见区按需重新生成缩略图
         self.set_status("cache.status.cleaned", size=human_size(freed))
 
@@ -888,13 +841,11 @@ class CacheApp(LangMixin):
         self.thumb_pending.clear()
         self.thumb_failed.clear()
         self._clear_photo_queue()        # 在途结果属于旧列表，直接丢弃
-        self.cells_by_slot.clear()
+        self.grid.clear()                # type: ignore[union-attr]
         self.thumbs_ready = 0
         self.hover_slot = None
         self.last_click = None            # 列表已被清空：旧下标不再有效
         self._last_scrollregion = None
-        for cell in self.cell_pool:
-            self._hide_cell(cell)
         self.canvas.configure(scrollregion=(0, 0, 0, 0))
         self.canvas.yview_moveto(0)
         self.update_count()
@@ -981,268 +932,72 @@ class CacheApp(LangMixin):
     def refresh_view(self) -> None:
         """按当前滚动位置渲染可视区（复用图元，按需载入缩略图）。
 
-        网格整体水平居中，消除右侧留白不均匀的问题；卡片之间保留
-        GAP 间隙（CARD_* 与 CELL_* 分离），滚动时露出内容区底色形成分格。
+        列数/居中/可见范围/滚动区全部交给共享的 ``VirtualThumbGrid``；卡片之间保留
+        GAP 间隙，滚动时露出内容区底色形成分格。
         """
         self._update_empty_hint()
         if not self.items:
-            for cell in self.cell_pool:
-                self._hide_cell(cell)
-            self.cells_by_slot.clear()
+            self.grid.clear()  # type: ignore[union-attr]
             return
 
         cw = max(self.canvas.winfo_width(), 200)
         ch = max(self.canvas.winfo_height(), 200)
-        cols = max(1, (cw - PAD) // CELL_W)
-        self.columns = cols
-        # 居中偏移：把取整浪费的余量平均分到两侧
-        self._grid_x0 = max(PAD, (cw - cols * CELL_W) // 2)
+        self.grid.refresh(len(self.items), width=cw, height=ch)  # type: ignore[union-attr]
+        self.columns = self.grid.columns  # type: ignore[union-attr]
 
-        rows = (len(self.items) + cols - 1) // cols
-        total_h = rows * CELL_H + PAD * 2
+    def _set_region(self, width: int, total_h: int) -> None:
+        """仅在尺寸真正变化时改 scrollregion（避免每帧触发 <Configure> 回调）。"""
+        region = (0, 0, width, total_h)
+        if region == self._last_scrollregion:
+            return
+        self._suppress = True
+        try:
+            self.canvas.configure(scrollregion=region)
+        finally:
+            self._suppress = False
+        self._last_scrollregion = region
 
-        # 仅在尺寸真正变化时改 scrollregion（避免每帧触发 <Configure> 回调）
-        region = (0, 0, cw, total_h)
-        if region != self._last_scrollregion:
-            self._suppress = True
-            try:
-                self.canvas.configure(scrollregion=region)
-            finally:
-                self._suppress = False
-            self._last_scrollregion = region
-
-        top = self.canvas.canvasy(0)
-        first_row = max(0, int((top - PAD) // CELL_H) - 1)
-        last_row = min(rows - 1, int((top + ch - PAD) // CELL_H) + 1)
-
-        needed: dict[int, tuple[int, int]] = {}
-        for r in range(first_row, last_row + 1):
-            for c in range(cols):
-                idx = r * cols + c
-                if idx < len(self.items):
-                    needed[idx] = (c, r)
-
-        # 回收不再可见的图元
-        for slot in list(self.cells_by_slot.keys()):
-            if slot not in needed:
-                cell = self.cells_by_slot.pop(slot)
-                self._hide_cell(cell)
-
-        # 放置/更新可见图元
-        for idx, (c, r) in needed.items():
-            cell = self.cells_by_slot.get(idx)
-            if cell is None:
-                cell = self._acquire_cell()
-                self.cells_by_slot[idx] = cell
-            self._place_cell(cell, idx, c, r)
-
-    def _new_cell_items(self, cell: dict) -> None:
-        """（重新）创建一张卡片的全部 Canvas 图元。
-
-        卡片底用 **smooth 多边形**绘制以实现圆角（Canvas 的 rectangle 只能
-        画直角），与右上角圆形对勾徽标的形状语言一致；全部为 Canvas 图元，
-        滚动时可循环复用。
-        """
-        cell["rect"] = self.canvas.create_polygon(
-            0, 0, 0, 0, fill=CARD, outline=CARD, width=2, smooth=False)
-        cell["img"] = self.canvas.create_image(0, 0, anchor="nw")
-        # 视频角标：贴在图右下角（黑底 + "视频"），四角用真实圆弧
-        cell["tag"] = self.canvas.create_polygon(
-            0, 0, 0, 0, fill=TAG_BG, outline="", state="hidden", smooth=False)
-        cell["tag_txt"] = self.canvas.create_text(
-            0, 0, anchor="center", text=t("cell.video_tag"), fill=TAG_FG,
-            font=(FONT, TAG_FONT_SIZE), state="hidden")
-        # 选中徽标：内容区底色描边圈 + 强调色圆底 + 对勾。
-        # 外圈是必要的——缩略图可能是亮色/同色系，纯强调色圆底在图上会糊掉。
-        cell["badge_ring"] = self.canvas.create_oval(
-            0, 0, 0, 0, fill=BG, outline="", state="hidden")
-        cell["badge"] = self.canvas.create_oval(
-            0, 0, 0, 0, fill=ACCENT, outline="", state="hidden")
-        cell["badge_txt"] = self.canvas.create_text(
-            0, 0, anchor="center", text="✓", fill="#ffffff",
-            font=(FONT, 11, "bold"), state="hidden")
-        cell["info"] = self.canvas.create_text(
-            0, 0, anchor="nw", text="", fill=SUB, font=(FONT, 9))
-        cell["photo"] = None
-
-    def _acquire_cell(self) -> dict:
-        """取一个空闲图元组；池子为空则新建一组 Canvas 图元。"""
-        for cell in self.cell_pool:
-            if cell["slot"] is None:
-                return cell
+    def _new_cell(self) -> dict:
+        """新建一个单元格（一组 Canvas 图元），供虚拟化网格复用。"""
         cell: dict = {"slot": None}
-        self._new_cell_items(cell)
-        self.cell_pool.append(cell)
+        self.renderer.create(cell)  # type: ignore[union-attr]
         return cell
 
-    def _text_w(self, cell: dict, key: str) -> int:
-        """测量图元当前文字的像素宽度（带缓存，避免每帧查询 Tcl）。
-
-        Canvas 的 bbox() 会触发一次 Tcl 往返，滚动时每格都调用会拖慢渲染，
-        因此按"文字内容"缓存结果——同一批文件名/大小的组合高度重复。
-        """
-        try:
-            text = self.canvas.itemcget(cell[key], "text")
-        except tk.TclError:
-            return CARD_W
-        cached = self._text_w_cache.get(text)
-        if cached is not None:
-            return cached
-        try:
-            x1, _, x2, _ = self.canvas.bbox(cell[key])
-            w = max(1, int(x2 - x1))
-        except (tk.TclError, TypeError):
-            w = CARD_W
-        # 简单上限，避免缓存无限增长（文字组合数量级远小于此）
-        if len(self._text_w_cache) > 4000:
-            self._text_w_cache.clear()
-        self._text_w_cache[text] = w
-        return w
+    def _acquire_cell(self) -> dict:
+        """取一个空闲单元格（兼容旧调用；池子由 VirtualThumbGrid 管理）。"""
+        return self.grid.acquire()  # type: ignore[union-attr]
 
     def _canvas_cfg(self, cell: dict, key: str, **kw) -> bool:
-        """安全地配置 Canvas 图元。
-
-        若图元引用的图像已被 Tk 销毁（引用计数归零），itemconfigure 会抛
-        TclError；此时重建该单元格的图元后重试一次。这样任何残留的失效
-        引用都能自愈，不会让滚动中断。
-        """
-        try:
-            self.canvas.itemconfigure(cell[key], **kw)
+        """安全地配置 Canvas 图元（图像引用失效时重建后重试）。"""
+        if self.renderer.configure(cell, key, **kw):  # type: ignore[union-attr]
             return True
-        except tk.TclError:
-            self._rebuild_cell(cell)
-            try:
-                self.canvas.itemconfigure(cell[key], **kw)
-                return True
-            except tk.TclError:
-                return False
-
-    def _canvas_coords(self, cell: dict, key: str, *args) -> bool:
-        try:
-            self.canvas.coords(cell[key], *args)
-            return True
-        except tk.TclError:
-            self._rebuild_cell(cell)
-            try:
-                self.canvas.coords(cell[key], *args)
-                return True
-            except tk.TclError:
-                return False
-
-    def _rebuild_cell(self, cell: dict) -> None:
-        """删除并重建该卡片的全部图元（用于从失效图像中恢复）。"""
-        for key in ("rect", "img", "tag", "tag_txt", "badge_ring", "badge",
-                    "badge_txt", "info"):
-            try:
-                self.canvas.delete(cell[key])
-            except (tk.TclError, KeyError):
-                pass
-        self._new_cell_items(cell)
+        self.renderer.rebuild(cell)  # type: ignore[union-attr]
+        return self.renderer.configure(cell, key, **kw)  # type: ignore[union-attr]
 
     def _hide_cell(self, cell: dict) -> None:
+        """收起单元格：解除图像引用并隐藏全部图元，供池子复用。"""
+        self.renderer.hide(cell)  # type: ignore[union-attr]
         cell["slot"] = None
-        # 先解除图像引用，再丢弃 Python 侧引用——否则 Tk 销毁图像后，
-        # Canvas 图元会留下悬空引用，下次复用时 itemconfigure 直接抛错。
-        self._canvas_cfg(cell, "img", image="", state="hidden")
-        for key in ("rect", "tag", "tag_txt", "badge_ring", "badge", "badge_txt", "info"):
-            self._canvas_cfg(cell, key, state="hidden")
-        cell["photo"] = None
 
     def _place_cell(self, cell: dict, idx: int, col: int, row: int) -> None:
-        """把第 idx 项画到 (col,row) 格；复用已有图元，只改坐标与图像。
-
-        坐标基于 CARD_W/CARD_H（不含间隙），因此卡片之间会自然露出
-        内容区底色，形成清晰的分格；网格整体按 _grid_x0 水平居中。
-        """
+        """把第 idx 项画到 (col,row) 格；复用已有图元，只改坐标与图像。"""
         it = self.items[idx]
-        x = self._grid_x0 + col * CELL_W
-        y = PAD + row * CELL_H
+        x = self.grid.x0 + col * self.grid.step_w  # type: ignore[union-attr]
+        y = self.grid.pad + row * self.grid.step_h  # type: ignore[union-attr]
         rel = str(it.entry.rel)
         is_sel = rel in self.selected
         is_hover = (self.hover_slot == idx) and not is_sel
-
-        # 卡片底色：选中=淡蓝底+蓝描边；悬停=略亮；常态=卡片色（描边同底色）
-        if is_sel:
-            fill, outline = CARD_SEL, ACCENT
-        elif is_hover:
-            fill, outline = CARD_HOVER, CARD_HOVER
-        else:
-            fill, outline = CARD, CARD
-
-        # 图片区在卡片内水平居中；下方留出信息行
-        box_x = x + (CARD_W - IMG_BOX) // 2
-        box_y = y + 8
-
-        self._suppress = True
-        try:
-            # 选中态画圆角描边（与圆形对勾徽标形状语言一致）；
-            # 常态用同色描边以占位，视觉上就是一块干净的圆角卡片。
-            self._canvas_cfg(cell, "rect", state="normal", fill=fill, outline=outline)
-            self._canvas_coords(
-                cell, "rect",
-                *rounded_pts(x, y, x + CARD_W, y + CARD_H, CORNER))
-
-            # 缩略图：在 IMG_BOX 方框内居中
-            photo = self._thumb_for(idx, it)
-            img_w = img_h = 0
-            if photo is not None:
-                self._canvas_cfg(cell, "img", state="normal", image=photo)
-                pw, ph = photo.width(), photo.height()
-                img_w, img_h = pw, ph
-                ix = box_x + (IMG_BOX - pw) // 2
-                iy = box_y + (IMG_BOX - ph) // 2
-                self._canvas_coords(cell, "img", ix, iy)
-                cell["photo"] = photo
-            else:
-                self._canvas_cfg(cell, "img", image="", state="hidden")
-                cell["photo"] = None
-
-            # 视频角标：贴在**实际图像**的右下角（而非容器底边，
-            # 否则 letterbox 缩略图会让角标悬空在卡片底色上）
-            if it.kind == "video" and photo is not None:
-                anchor_x = box_x + (IMG_BOX - img_w) // 2
-                anchor_y = box_y + (IMG_BOX - img_h) // 2
-                tx = anchor_x + img_w - TAG_W - TAG_INSET
-                ty = anchor_y + img_h - TAG_H - TAG_INSET
-                self._canvas_cfg(cell, "tag", state="normal")
-                self._canvas_coords(cell, "tag",
-                                    *rounded_pts(tx, ty, tx + TAG_W,
-                                                 ty + TAG_H, TAG_RADIUS))
-                self._canvas_cfg(cell, "tag_txt", state="normal")
-                self._canvas_coords(cell, "tag_txt",
-                                    tx + TAG_W // 2, ty + TAG_H // 2)
-            else:
-                self._canvas_cfg(cell, "tag", state="hidden")
-                self._canvas_cfg(cell, "tag_txt", state="hidden")
-
-            # 选中徽标：仅选中时出现（右上角圆底对勾 + 一圈底色描边圈）
-            if is_sel:
-                r, ring = 11, 3
-                cx = x + CARD_W - r - 7
-                cy = y + r + 7
-                self._canvas_cfg(cell, "badge_ring", state="normal")
-                self._canvas_coords(cell, "badge_ring",
-                                    cx - r - ring, cy - r - ring,
-                                    cx + r + ring, cy + r + ring)
-                self._canvas_cfg(cell, "badge", state="normal")
-                self._canvas_coords(cell, "badge", cx - r, cy - r, cx + r, cy + r)
-                self._canvas_cfg(cell, "badge_txt", state="normal")
-                self._canvas_coords(cell, "badge_txt", cx, cy)
-            else:
-                for key in ("badge_ring", "badge", "badge_txt"):
-                    self._canvas_cfg(cell, key, state="hidden")
-
-            # 底部信息：日期 时间 · 大小（水平居中，列尾自然对齐）
-            # 统一用二级文字色：选中时也不提级，避免同一信息出现两种层级。
-            label = (f"{datetime.fromtimestamp(it.mtime):%m-%d %H:%M}"
-                     f"  ·  {human_size(it.size)}")
-            self._canvas_cfg(cell, "info", state="normal", text=label, fill=SUB)
-            self._canvas_coords(cell, "info",
-                                x + (CARD_W - self._text_w(cell, "info")) // 2,
-                                y + CARD_H - 20)
-        finally:
-            self._suppress = False
-
+        info_date, info_size = info_parts(
+            datetime.fromtimestamp(it.mtime), it.size)
+        self.renderer.apply(  # type: ignore[union-attr]
+            cell, x, y,
+            selected=is_sel,
+            hover=is_hover,
+            photo=self._thumb_for(idx, it),
+            kind=it.kind,
+            info_date=info_date,
+            info_size=info_size,
+        )
         cell["slot"] = idx
 
     # ------------------------- 缩略图 -------------------------
@@ -1274,7 +1029,7 @@ class CacheApp(LangMixin):
 
     def _make_video_placeholder(self) -> ImageTk.PhotoImage | None:
         try:
-            return ImageTk.PhotoImage(video_placeholder())
+            return ImageTk.PhotoImage(ui_kit.round_corners(video_placeholder()))
         except Exception as exc:
             _log.warning("视频占位图转 Tk 图像失败：%s", exc)
             return None
@@ -1302,13 +1057,15 @@ class CacheApp(LangMixin):
                         im.load()
                         img = im.convert("RGB")
                 elif reader is not None:
-                    data = reader.decrypt(cache_path)
                     if kind == "image":
+                        data = reader.decrypt(cache_path)
                         img = cs.make_thumb(data, kind)
                     else:
                         # 视频抽帧需落临时文件（MP4 的 moov 常在尾部，
-                        # 管道输入无法 seek），临时文件由 ffmpeg 抽完即删。
-                        img = cs.make_video_thumb(data, temp_dir=VIDEO_TMP_DIR)
+                        # 管道输入无法 seek）。这里直接消费分块解密流，
+                        # 不把整份视频明文读进内存（大视频可达数百 MB）。
+                        img = cs.make_video_thumb_from_chunks(
+                            reader.iter_decrypted(cache_path), temp_dir=VIDEO_TMP_DIR)
                     if img is not None and tp is not None:
                         try:
                             tp.parent.mkdir(parents=True, exist_ok=True)
@@ -1362,7 +1119,8 @@ class CacheApp(LangMixin):
                 self.thumb_failed.add(idx)
                 continue
             try:
-                self.thumb_mem[idx] = ImageTk.PhotoImage(img)
+                self.thumb_mem[idx] = ImageTk.PhotoImage(
+                    ui_kit.round_corners(img))
                 self.thumb_mem.move_to_end(idx)
                 self.thumbs_ready += 1
                 changed = True
@@ -1389,23 +1147,24 @@ class CacheApp(LangMixin):
     # ------------------------- 交互 -------------------------
     def _slot_at(self, x: int, y: int) -> int | None:
         """把画布坐标映射到项目下标；落在间隙或网格外返回 None。"""
-        if not self.items:
-            return None
-        cx = self.canvas.canvasx(x)
-        cy = self.canvas.canvasy(y)
-        gx = cx - self._grid_x0
-        gy = cy - PAD
-        if gx < 0 or gy < 0:
-            return None
-        col = int(gx // CELL_W)
-        row = int(gy // CELL_H)
-        if col < 0 or col >= self.columns:
-            return None
-        # 落在卡片之间的间隙里不算命中（含卡片右下边缘那条像素）
-        if (gx % CELL_W) >= CARD_W or (gy % CELL_H) >= CARD_H:
-            return None
-        idx = row * self.columns + col
-        return idx if 0 <= idx < len(self.items) else None
+        return self.grid.slot_at(x, y, len(self.items))  # type: ignore[union-attr]
+
+    def _paint_card(self, idx: int) -> None:
+        """只更新某格卡片的底色/描边与徽标（悬停/移出用，不碰缩略图）。"""
+        cell = self.cells_by_slot.get(idx)
+        if cell is None or idx >= len(self.items):
+            return
+        is_sel = str(self.items[idx].entry.rel) in self.selected
+        is_hover = (self.hover_slot == idx) and not is_sel
+        if is_sel:
+            fill, outline = CARD_SEL, ACCENT
+        elif is_hover:
+            fill, outline = CARD_HOVER, CARD_BORDER
+        else:
+            fill, outline = CARD, CARD_BORDER
+        self.renderer.set_card(  # type: ignore[union-attr]
+            cell, fill=fill, outline=outline, badge=is_sel,
+            band=is_sel or is_hover)
 
     def _on_click(self, event) -> None:
         idx = self._slot_at(event.x, event.y)
@@ -1444,16 +1203,12 @@ class CacheApp(LangMixin):
         if idx == self.hover_slot:
             return
         prev, self.hover_slot = self.hover_slot, idx
-        # 只重绘受影响的两格，避免每次鼠标移动都整屏刷新
+        # 只重绘受影响的两格的**卡片底色/徽标**；缩略图与信息行保持不动。
+        # （悬停若走整卡重绘，会重新依赖缩略图缓存，缓存一时缺失就会把已显示的
+        #   图片盖掉；纯样式更新既不会闪图，也避免每次鼠标移动都重排整卡。）
         for target in (prev, idx):
-            if target is None:
-                continue
-            cell = self.cells_by_slot.get(target)
-            if cell is None:
-                continue
-            col = target % self.columns
-            row = target // self.columns
-            self._place_cell(cell, target, col, row)
+            if target is not None:
+                self._paint_card(target)
         if idx is not None and idx < len(self.items):
             it = self.items[idx]
             self.set_status(
@@ -1469,9 +1224,7 @@ class CacheApp(LangMixin):
         if self.hover_slot is not None:
             prev = self.hover_slot
             self.hover_slot = None
-            cell = self.cells_by_slot.get(prev)
-            if cell is not None:
-                self._place_cell(cell, prev, prev % self.columns, prev // self.columns)
+            self._paint_card(prev)
         self.set_status("cache.status.default", n=self.thumbs_ready)
 
     def export_item(self, it: MediaItem) -> None:

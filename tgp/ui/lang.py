@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable
-from functools import partial
 from tkinter import ttk
 from typing import Any
 
-import i18n
-from i18n import t
+from tgp import i18n
+from tgp.i18n import t
+from tgp.ui.widgets import PillButton
 
 
 class LangMixin:
@@ -54,7 +54,7 @@ class LangMixin:
     def _init_lang_support(self) -> None:
         """初始化文案登记表（须在构建界面之前调用）。"""
         self._tr_widgets: list[tuple[Any, str, dict]] = []
-        self._lang_btns: dict[str, ttk.Button] = {}
+        self._lang_btn: PillButton | None = None
         self._status_fn: Callable[[], str] | None = None
 
     def _enable_lang_support(self) -> None:
@@ -86,27 +86,37 @@ class LangMixin:
 
     # ---- 语言切换按钮 ----
     def _build_lang_switch(self, parent) -> ttk.Frame:
-        """在 ``parent`` 右侧创建语言切换分段按钮。
+        """在 ``parent`` 右侧创建一个语言切换按钮。
 
-        按钮文案固定为语言自身的显示名（如 ``中文`` / ``English``），不随当前
-        语言变化；选中态用 ``SegOn.TButton`` 表达。不再带「语言」提示文字
-        （按钮本身已自明）。
+        只保留一个按钮，按钮上显示**另一种**语言的名称：中文界面显示 ``English``，
+        英文界面显示 ``中文``，点一下即切换，比原先并排两个分段按钮更省地方。
         """
         box = ttk.Frame(parent, style=getattr(self, "_lang_box_style", "TFrame"))
         box.pack(side="right", padx=(0, 12))
-        for code, label in i18n.available().items():
-            btn = ttk.Button(box, text=label, style="Seg.TButton", width=8,
-                             command=partial(self.on_lang_change, code))
-            btn.pack(side="left", padx=(0, 4))
-            self._lang_btns[code] = btn
+        self._lang_btn = PillButton(
+            box, variant="secondary", font_size=9, bold=False,
+            padx=14, pady=6, command=self.on_lang_toggle)
+        self._lang_btn.pack(side="left")
         self._sync_lang_buttons()
         return box
 
     def _sync_lang_buttons(self) -> None:
-        """同步语言分段按钮的选中样式。"""
+        """把按钮文案更新为「另一种语言」的名称。"""
+        if self._lang_btn is None:
+            return
         cur = i18n.get_language()
-        for code, btn in self._lang_btns.items():
-            btn.configure(style="SegOn.TButton" if code == cur else "Seg.TButton")
+        langs = i18n.available()
+        other = next((code for code in langs if code != cur), cur)
+        self._lang_btn.configure(text=langs[other])
+
+    def on_lang_toggle(self) -> None:
+        """在已登记的语言之间切换（目前是中文 / English 两选一）。"""
+        cur = i18n.get_language()
+        langs = list(i18n.available())
+        if len(langs) < 2:
+            return
+        idx = langs.index(cur) if cur in langs else -1
+        self.on_lang_change(langs[(idx + 1) % len(langs)])
 
     def on_lang_change(self, code: str) -> None:
         """切换语言：触发全局刷新并记住偏好。"""

@@ -2,6 +2,9 @@
   "app.cache_title": "TG Media Picker · Local cache mode",
   "app.online_title": "TG Media Picker · API mode",
   "app.launcher_title": "TG Media Picker",
+  "app.short_title": "TG Media Picker",
+  "app.cache_badge": "Local cache",
+  "app.online_badge": "API online",
 
   "firstrun.title": "Data location",
   "firstrun.intro": "Choose where this tool stores its config, cache and logs (delete that folder to clean everything up):",
@@ -11,12 +14,17 @@
   "firstrun.userdir_desc": "Stored in the system user data directory; your config survives moving or upgrading the program.",
   "firstrun.enter": "Choose this →",
 
-  "launch.heading": "Choose a start mode",
+  "launch.heading": "Choose how to start",
   "launch.mode.api_title": "API mode",
-  "launch.mode.api_desc": "Sign in with your Telegram account, browse a group/channel online and download media (requires api_id / api_hash from my.telegram.org).",
+  "launch.mode.api_tag": "Requires Telegram API",
+  "launch.mode.api_desc": "Sign in, browse a group/channel and download the media you pick.",
+  "launch.mode.api_features": "Channel browse · Download on demand · Credentials stay local",
+  "launch.mode.api_btn": "Sign in",
   "launch.mode.cache_title": "Local cache mode",
-  "launch.mode.cache_desc": "Read images/videos cached by Telegram Desktop on this machine; no sign-in, pick and save directly.",
-  "launch.mode.enter": "Click to enter →",
+  "launch.mode.cache_tag": "No sign-in",
+  "launch.mode.cache_desc": "Read images and videos already cached by Telegram Desktop on this machine.",
+  "launch.mode.cache_features": "Local read · No sign-in · tdata stays read-only",
+  "launch.mode.cache_btn": "Open local cache",
   "launch.hint": "Both modes only handle content you are allowed to access",
   "launch.data_dir": "Cache / config location: {path}",
 
@@ -53,7 +61,8 @@
   "cell.no_preview": "No preview",
   "cell.loading": "…",
 
-  "cache.setup.title": "① Cache & settings",
+  "cache.tab.cache": "Cache",
+  "cache.tab.filter": "Filters",
   "cache.setup.tdata_label": "tdata folder",
   "cache.setup.passcode_label": "Passcode",
   "cache.setup.hint": "Leave empty if unset · source tdata is read-only",
@@ -62,7 +71,6 @@
   "cache.setup.clean_btn": "Clear cache",
   "cache.setup.formats_label": "Output types",
 
-  "cache.toolbar.title": "② Filter & select",
   "cache.toolbar.export_label": "Save content",
   "cache.toolbar.sort_label": "Sort",
   "cache.toolbar.gear_label": "Performance",
@@ -106,7 +114,9 @@
   "cache.dialog.confirm_save_bydate": "(Split into date subfolders)\n",
   "cache.dialog.too_large_warn": "Note: {n} item(s) exceed {size} and will fail to save (see the log file).",
 
-  "online.login.title": "① Sign in (get api_id / api_hash from my.telegram.org first)",
+  "online.tab.login": "Sign in",
+  "online.tab.load": "Load",
+  "online.login.hint": "Get api_id / api_hash from my.telegram.org first",
   "online.login.api_id": "api_id",
   "online.login.api_hash": "api_hash",
   "online.login.phone": "Phone",
@@ -118,7 +128,6 @@
   "online.prompt.code": "A login code was sent to {phone}. Enter it below:",
   "online.prompt.password": "Two-step verification is enabled. Enter your password:",
 
-  "online.chat.title": "② Choose a chat and filters",
   "online.chat.chat_label": "Group / channel",
   "online.chat.chat_hint": "(@username / t.me link / numeric ID)",
   "online.chat.count_label": "Load count",
@@ -130,6 +139,10 @@
   "online.download_btn": "Save selected ({n})",
   "online.current_account": "current account",
   "online.logged_in": "Signed in: {who}",
+
+  "online.grid_hint": "Click to select · double-click to save",
+  "online.log.show": "Show log",
+  "online.log.hide": "Hide log",
 
   "online.empty_hint": "Nothing here yet · enter a group/channel and click \"Load media\"",
   "online.status.loaded": "Loaded {n} media, generating thumbnails…",
