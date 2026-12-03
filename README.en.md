@@ -101,18 +101,21 @@ bulk-export with another tool first.
 2. Confirm the `tdata folder` (the official install location and common portable
    locations are probed automatically; you can also click **Browse**); if you set a
    Telegram **passcode**, enter it
-3. **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
-   jpg / png / gif / webp). The **Select all** box on the left toggles them all at once and
-   turns to the **partial** state when only some are checked; unchecked formats are
-   **never scanned** (no decryption, no thumbnails, not in this run's results) — scan jpg
-   only and only jpg comes out. Index records and thumbnails already known for other
-   formats are **kept**, so switching back to All never re-scans (still sub-second); click
-   **Clear cache** to reclaim that disk space.
-   The **Save content** dropdown (All / Images / Videos) sets what is previewed and saved.
-   The **Performance** gear (Conservative 1 thread / Balanced recommended / Turbo all
-   cores) sets the **concurrency for both the scan and the thumbnails** and is auto-matched
-   to this machine's hardware on launch (low-spec devices are clamped so it never
-   over-threads); a cold scan measured 12.6s → 4.8s
+3. The first screen keeps only the main flow: **tdata / passcode / Start scan**.
+   Click **More settings** to expand the advanced options:
+   - **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
+     jpg / png / gif / webp). The **Select all** box toggles them all at once and turns to
+     the **partial** state when only some are checked; unchecked formats are **never
+     scanned** (no decryption, no thumbnails, not in this run's results) — scan jpg only
+     and only jpg comes out. Index records and thumbnails already known for other formats
+     are **kept**, so switching back to All never re-scans (still sub-second)
+   - **Save content** (All / Images / Videos) sets what is previewed and saved
+   - **Performance** (Conservative 1 thread / Balanced recommended / Turbo all cores) sets
+     the **concurrency for both the scan and the thumbnails** and is auto-matched to this
+     machine's hardware on launch (low-spec devices are clamped so it never over-threads);
+     a cold scan measured 12.6s → 4.8s
+   - **Split by date** — store files in date-based subfolders
+   - **Clear cache** — reclaim the index and thumbnail disk space
 4. Click **Start scan** — nothing is scanned automatically on launch (so it never
    decrypts everything on startup); about 5–13 seconds the first time (thumbnails are
    generated, depending on the gear and machine), then roughly 0.6–1.2 seconds on later
@@ -124,8 +127,9 @@ bulk-export with another tool first.
      confirmation first; the full path then appears in the status bar)
    - **Ctrl+A** selects all current results / **Esc** clears the selection
 6. Choose the **Save to** folder (you can click **Open folder** to open it in the file
-   manager — falling back to copying the path to the clipboard if that fails; and tick
-   **Split by date**) → click **Save selected**
+   manager — falling back to copying the path to the clipboard if that fails) → click
+   **Save selected**. The save button is disabled while nothing is selected; **Cancel**
+   only appears while a scan or save is running.
 
 ### Safety boundaries
 
@@ -171,13 +175,17 @@ never scrolled past in the client).
 ### Usage
 
 1. Double-click `run.cmd` and click **"API mode"** on the selection screen; enter
-   api_id / api_hash / phone (`+8613800000000` format) → **Sign in / Connect**
+   api_id / api_hash / phone (`+8613800000000` format) → **Sign in / Connect**.
+   The proxy is optional and lives under **More settings**
 2. Enter the code from the Telegram app in the **Code / password** row (two-step
    verification asks for the password as well)
 3. Enter the group/channel (`@username`, a `t.me` link, an invite link, or a numeric ID)
    → **Load media**
-4. Click to select / **double-click = confirm, then save that one** (the path appears in the
-   log below) → **Save selected**
+4. Click to select / **double-click = confirm, then save that one** → **Save selected**.
+   The save button is disabled without a selection; **Cancel** only appears while loading
+   or downloading
+5. **Show log** in the command bar opens the drawer; drag its top handle to resize, and
+   drag it all the way down to collapse
 
 ### Notes
 
