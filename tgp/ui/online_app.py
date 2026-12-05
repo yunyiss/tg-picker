@@ -17,7 +17,6 @@ import asyncio
 import concurrent.futures
 import queue
 import tkinter as tk
-import tkinter.font as tkfont
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -46,7 +45,7 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
-from tgp.ui.dpi import scale
+from tgp.ui.dpi import scale, shared_font
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin
@@ -566,7 +565,7 @@ class App(LangMixin, GridNavMixin):
                       fill=color, width=3, capstyle="round")
 
     def _log_line_px(self) -> int:
-        font = tkfont.Font(root=self.root, font=self.txt.cget("font"))
+        font = shared_font(self.root, self.txt.cget("font"))
         return max(1, font.metrics("linespace"))
 
     def _log_max_lines(self) -> int:

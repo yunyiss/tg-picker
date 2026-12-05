@@ -23,13 +23,12 @@
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from tkinter import ttk
 
 from tgp import app_paths, i18n, ui_kit
 from tgp.i18n import t
 from tgp.ui import style as ui_style
-from tgp.ui.dpi import apply_default_geometry, scale
+from tgp.ui.dpi import apply_default_geometry, scale, shared_font
 from tgp.ui.icons import make_icon
 from tgp.ui.lang import LangMixin
 from tgp.ui.style import ACCENT, BG, CARD, CARD_HOVER, FG, SUB
@@ -220,7 +219,7 @@ class Launcher(LangMixin):
         card.rowconfigure(5, weight=1)          # 说明与按钮之间的弹性留白
         # 说明统一预留两行高度：否则左侧说明两行、右侧一行，下面的特性行会错位，
         # 两张卡片看起来就不对称了。
-        line = tkfont.Font(root=self.root, font=(FONT, 9)).metrics("linespace")
+        line = shared_font(self.root, (FONT, 9)).metrics("linespace")
         card.rowconfigure(3, minsize=line * 2 + 6)
 
         icon_cv = make_icon(card, icon, size=38, bg=CARD)

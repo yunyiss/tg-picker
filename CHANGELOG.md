@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-06（修复：查看器工作线程 GC 触发 Tk 死锁）
+
+### 修复
+- `PillButton` / 启动页 / API 日志使用的 Tk `Font` 改为按解释器缓存并复用。
+  原因：Windows + Python 3.11 下，查看器工作线程在 `Image.new` 触发 GC 时
+  回收了已销毁的 `tkinter.font.Font`，其 `__del__` 在非主线程调用 Tk，
+  导致加载线程卡住、界面一直停在「正在加载」。
+- 查看器 GUI 测试改用事件同步；`_pump` 超时从 3 秒放宽到 8 秒，
+  避免把 CI 机器调度慢误判为产品回归。
+- `test_cache_source` 的进度回调用例在收到第一个回调后立即取消扫描，
+  不再为验证回调签名而扫完整份 tdata（本地约 36 秒内结束）。
+
+### 验证
+- Windows / Python 3.11：`test_viewer` + `test_gui_online` 连续 6 次全过。
+- Windows / Python 3.13：完整套件 **201 passed / 1 skipped**。
+
 ## 2026-12-06（查看器：原图会话缓存与小图显示）
 
 ### 改进

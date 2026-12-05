@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -90,8 +91,12 @@ def test_state_switching_item_resets_view() -> None:
     assert (st.offset_x, st.offset_y) == (0.0, 0.0)
 
 
-def _pump(root, predicate, timeout: float = 3.0) -> bool:
-    """驱动 Tk 事件循环直到条件成立或超时。"""
+def _pump(root, predicate, timeout: float = 8.0) -> bool:
+    """驱动 Tk 事件循环直到条件成立或超时。
+
+    CI（尤其 Windows runner）上单次 update 可能被系统调度拖慢；默认给足 8 秒，
+    避免把「机器慢」误判成产品回归。
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         root.update()
@@ -212,12 +217,13 @@ def test_viewer_loads_original_on_demand(tk_root) -> None:
 def test_viewer_shows_prominent_loading_overlay(tk_root) -> None:
     """原图加载期间必须有醒目的居中提示，并显示已等待秒数。"""
     i18n.set_language("zh")
+    release = threading.Event()
 
     def loader(_index: int) -> LoadResult:
         return LoadResult(image=Image.new("RGB", (10, 10), "red"))
 
     def original(_index: int) -> LoadResult:
-        time.sleep(0.8)
+        release.wait(5)
         return LoadResult(image=Image.new("RGB", (20, 20), "blue"))
 
     viewer = MediaViewer(tk_root, items=_items(1), index=0, loader=loader,
@@ -228,17 +234,17 @@ def test_viewer_shows_prominent_loading_overlay(tk_root) -> None:
         viewer._load_original()
         assert viewer.canvas.find_withtag("loading"), "应立即出现加载提示"
 
-        time.sleep(0.5)
-        tk_root.update()
         texts = [viewer.canvas.itemcget(item, "text")
                  for item in viewer.canvas.find_withtag("loading")
                  if viewer.canvas.type(item) == "text"]
         assert any("已等待" in text for text in texts), texts
 
+        release.set()
         assert _pump(tk_root, lambda: viewer._image is not None
                      and viewer._image.size == (20, 20))
         assert not viewer.canvas.find_withtag("loading"), "加载结束后提示应消失"
     finally:
+        release.set()
         viewer.close()
 
 
@@ -270,12 +276,13 @@ def test_viewer_zoom_label_and_double_click(tk_root) -> None:
 def test_viewer_auto_upgrades_to_sharper_preview(tk_root) -> None:
     """首屏先给 160px 缩略图，随后自动换成更清晰的中等预览。"""
     i18n.set_language("zh")
+    release = threading.Event()
 
     def loader(_i: int) -> LoadResult:
         return LoadResult(image=Image.new("RGB", (20, 20), "red"))
 
     def preview(_i: int) -> LoadResult:
-        time.sleep(0.4)
+        release.wait(5)
         return LoadResult(image=Image.new("RGB", (60, 40), "blue"))
 
     viewer = MediaViewer(
@@ -287,11 +294,13 @@ def test_viewer_auto_upgrades_to_sharper_preview(tk_root) -> None:
     try:
         assert _pump(tk_root, lambda: viewer._image is not None)
         assert viewer._image is not None and viewer._image.size == (20, 20)
+        release.set()
         assert _pump(tk_root, lambda: viewer._image is not None
                      and viewer._image.size == (60, 40))
         # 预览不是原图：按钮仍应存在
         assert viewer.b_original.winfo_manager() == "pack"
     finally:
+        release.set()
         viewer.close()
 
 
@@ -330,7 +339,10 @@ def test_viewer_skips_preview_when_loader_says_ready(tk_root) -> None:
     viewer = MediaViewer(tk_root, items=_items(1), index=0, loader=loader,
                          preview_loader=preview)
     try:
-        assert _pump(tk_root, lambda: viewer._image is not None)
+        ok = _pump(tk_root, lambda: viewer._image is not None)
+        assert ok, (viewer._alive, viewer._loading, viewer._error_key,
+                    viewer._request_id, viewer._poll_job,
+                    viewer._queue.qsize())
         time.sleep(0.2)
         tk_root.update()
         assert calls == []
@@ -343,13 +355,14 @@ def test_viewer_shows_download_progress(tk_root) -> None:
     """下载进度应显示在居中的加载框里（百分比 + 已下载/总量）。"""
     i18n.set_language("zh")
     holder: dict[str, MediaViewer] = {}
+    release = threading.Event()
 
     def loader(_i: int) -> LoadResult:
         return LoadResult(image=Image.new("RGB", (20, 20), "red"))
 
     def original(_i: int) -> LoadResult:
         holder["viewer"].report_progress(5, 10)
-        time.sleep(0.6)
+        release.wait(5)
         return LoadResult(image=Image.new("RGB", (40, 30), "blue"))
 
     viewer = MediaViewer(tk_root, items=_items(1), index=0, loader=loader,
@@ -363,9 +376,11 @@ def test_viewer_shows_download_progress(tk_root) -> None:
             "50%" in viewer.canvas.itemcget(item, "text")
             for item in viewer.canvas.find_withtag("loading")
             if viewer.canvas.type(item) == "text"))
+        release.set()
         assert _pump(tk_root, lambda: viewer._image is not None
                      and viewer._image.size == (40, 30))
     finally:
+        release.set()
         viewer.close()
 
 

@@ -11,10 +11,9 @@ Tk 的 ``ttk.Button`` 在 clam 主题下只能是直角矩形——想做圆角�
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from tkinter import ttk
 
-from tgp.ui.dpi import scale
+from tgp.ui.dpi import scale, shared_font
 from tgp.ui.icons import draw_icon, make_icon
 from tgp.ui.style import (
     ACCENT,
@@ -74,8 +73,8 @@ class PillButton(tk.Canvas):
         self._command = command
         self._hover = False
         self._pressed = False
-        self._font = tkfont.Font(
-            root=master, font=(FONT, font_size, "bold" if bold else "normal"))
+        self._font = shared_font(
+            master, (FONT, font_size, "bold" if bold else "normal"))
         # 内边距按**物理像素**计——字体已经随系统 DPI 放大，再乘缩放倍率会把
         # 按钮撑得比同一行的输入框高出一截，整体比例失衡。
         self._padx = padx

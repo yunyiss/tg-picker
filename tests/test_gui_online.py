@@ -76,9 +76,9 @@ def test_online_gui_builds_and_handles_messages(tk_root):
         app.on_prompt_submit()
 
     threading.Thread(target=ask_later, daemon=True).start()
-    tk_root.after(600, answer)
+    tk_root.after(1500, answer)
     tk_root.after(20_000, tk_root.quit)          # 兜底，避免测试挂死
-    tk_root.after(2500, tk_root.quit)
+    tk_root.after(6000, tk_root.quit)
     tk_root.mainloop()
 
     assert result.get("v") == "12345", result

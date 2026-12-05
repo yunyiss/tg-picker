@@ -6,7 +6,29 @@
 """
 from __future__ import annotations
 
+import tkinter.font as tkfont
 from tkinter import Misc
+from typing import Any
+
+_FONT_CACHE: dict[tuple[object, str], tkfont.Font] = {}
+
+
+def shared_font(master: Misc, spec: Any) -> tkfont.Font:
+    """按 Tk 解释器 + 字体规格复用 ``Font`` 对象。
+
+    踩坑：``tkinter.font.Font.__del__`` 会调用 Tk（删除命名字体）。如果在**工作线程**
+    里发生垃圾回收（例如查看器线程里 ``Image.new`` 触发 GC），Tk 调用会因非主线程
+    而卡死/报错（Windows + Python 3.11 实测）。这里把字体缓存起来，让它们活到
+    进程结束，避免会话中途被回收。
+
+    ``spec`` 可以是 ``(family, size, style)`` 或控件 ``cget("font")`` 的返回值。
+    """
+    key = (master.tk, repr(spec))
+    font = _FONT_CACHE.get(key)
+    if font is None:
+        font = tkfont.Font(root=master, font=spec)
+        _FONT_CACHE[key] = font
+    return font
 
 
 def dpi_factor(root: Misc) -> float:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -178,11 +179,18 @@ def test_prepare_progress_callback_passes_counts_only(tdata_dir: Path, tmp_path:
     多传一个已格式化好的文案，界面便无法随语言切换重渲染这条进度。
     """
     seen: list[tuple] = []
+    cancel = threading.Event()
+
+    def progress(*args):
+        seen.append(args)
+        cancel.set()          # 只需验证回调签名，不必把整份 tdata 扫完
+
     cs.prepare(
         tdata_dir, "",
         index_path=tmp_path / "prog_idx.json",
         thumb_dir=tmp_path / "prog_thumbs",
-        progress_cb=lambda *a: seen.append(a),
+        progress_cb=progress,
+        cancel_event=cancel,
     )
     assert seen, "prepare 未回调进度"
     assert all(len(a) == 2 for a in seen), (
