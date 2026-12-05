@@ -195,8 +195,11 @@ python -m venv .venv
 | `tests/test_cache_service.py` | 缓存服务无 Tk 导入、可清理产物路径 | 无 |
 | `tests/test_security.py` | DPAPI 配置加解密、日志脱敏、配置原子写入、Windows 保留设备名 | 无 |
 | `tests/test_tdata_passcode.py` | 7.3.1 KD2 本地密码：Argon2id / scrypt / 旧 PBKDF2 回退 / 错误映射 | 无（合成夹具）；真实 tdata 用例可选 |
-| `tests/test_ui_kit.py` | 路径工具（重名加序号、绝不覆盖）；无控制台日志接管；硬件检测与并发档位推荐 | 无 |
-| `tests/test_gui_online.py` | API 模式 GUI：建窗、队列分支、单元格选中、语言切换、验证码回填 | 需显示器（不联网） |
+| `tests/test_ui_kit.py` | 路径工具（重名加序号、绝不覆盖）；无控制台日志接管；EXIF 方向转正；硬件检测与并发档位推荐 | 无 |
+| `tests/test_viewer.py` | 查看器纯逻辑与 GUI：缩放/平移/索引、加载框、按需原图、真实进度、取消、预览升级、保存提示 | 无 tdata；GUI 项需显示器 |
+| `tests/test_image_cache.py` | 原图/预览 LRU：条数与字节上限、原图不被预览降级、clear | 无 |
+| `tests/test_grid_focus.py` | 网格键盘焦点：移动/翻页/边界、自动滚入视野；两模式按键与焦点描边 | 无；GUI 项需显示器 |
+| `tests/test_gui_online.py` | API 模式 GUI：建窗、队列分支、单元格选中、语言切换、验证码回填；查看器缓存复用/取消/超大图提示 | 需显示器（不联网） |
 | `tests/test_gui_cache.py` | 本地缓存模式 GUI：虚拟化渲染、滚动性能、选择操作、语言切换、打开目录（含失败回退） | 需真实 tdata + 显示器 |
 | `tests/test_gui_launcher.py` | 统一入口：模式选择界面构建、语言切换、选后进入对应模式 | 需显示器（不联网） |
 | `tests/test_gui_consistency.py` | 两模式 UI 结构一致性：操作条版式、进度/状态位置、分区标题、空状态；卡片几何/色板/样式同源；Shift 连选与视频角标 | 需显示器 |
@@ -209,6 +212,9 @@ python -m venv .venv
 - 若本机 tdata 设了**本地锁定密码**，跑真实 tdata 用例前设置 `TGP_TDATA_PASSCODE`
   （只用于测试进程，不写入仓库）；未设置时相关用例会按「需要密码」失败。
 - 没有显示器（如 Linux 无 X）时 GUI 用例同样会跳过。
+- CI（`.github/workflows/ci.yml`）在 Ubuntu / Windows × Python 3.11–3.13 上跑**完整套件**：
+  Linux 用 `xvfb-run -a` 提供虚拟显示器，因此 GUI 用例也会执行；没有真实 tdata 的用例仍会跳过。
+  Release 的 gate 也使用同一套完整测试。
 - 测试**不会**改写你的语言偏好（只调 `i18n.set_language`，不调会写
   `language.json` 的 `on_lang_change`），也不会写入 tdata。
 

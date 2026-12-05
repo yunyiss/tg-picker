@@ -1,16 +1,25 @@
 name: CI
 
-# 门禁：Windows 与 Linux 两个平台各跑一遍静态检查与测试。
-# GUI 用例（标记 gui）在无显示器的 CI 上会被排除；需要真实 tdata 的用例
-# 因找不到 tdata 而自动 skip——因此 CI 只保证"纯逻辑 + 单测"这条线不退化。
+# 门禁：Windows 与 Linux 两个平台各跑一遍静态检查与**完整测试**。
+# GUI 用例（标记 gui）在 Linux 上通过 Xvfb 提供虚拟显示器执行；
+# 需要真实 tdata 的用例因找不到 tdata 会自动 skip。
 on:
   push:
+    branches: [main, dev]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     name: ${{ matrix.os }} / py${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,10 +33,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: 安装 Tk（Linux 无内置 Tk，conftest 顶层 import tkinter 需要它）
+      - name: 安装 Tk 与 Xvfb（Linux）
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y python3-tk
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb
 
       - name: 安装依赖
         run: |
@@ -40,5 +53,11 @@ jobs:
       - name: 类型检查（mypy）
         run: python -m mypy
 
-      - name: 测试（跳过需要显示器的 GUI 用例）
-        run: python -m pytest -m "not gui" -q
+      - name: 测试（含 GUI；Linux 用 Xvfb）
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a python -m pytest -q
+          else
+            python -m pytest -q
+          fi

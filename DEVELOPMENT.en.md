@@ -211,8 +211,11 @@ python -m venv .venv
 | `tests/test_cache_service.py` | cache service imports without Tk; rebuildable artifact paths | none |
 | `tests/test_security.py` | DPAPI config encryption, log redaction, atomic config writes, Windows reserved device names | none |
 | `tests/test_tdata_passcode.py` | 7.3.1 KD2 local passcode: Argon2id / scrypt / legacy PBKDF2 fallback / error mapping | none (synthetic fixtures); optional real-tdata case |
-| `tests/test_ui_kit.py` | path helpers (numeric suffix, never overwrite); console-less log capture; hardware detection and concurrency tier recommendation | none |
-| `tests/test_gui_online.py` | API mode GUI: window build, queue branches, cell selection, language switch, code prompt round-trip | display (no network) |
+| `tests/test_ui_kit.py` | path helpers (numeric suffix, never overwrite); console-less log capture; EXIF orientation; hardware detection and concurrency tier recommendation | none |
+| `tests/test_viewer.py` | viewer logic and GUI: zoom/pan/index, loading overlay, on-demand original, real progress, cancel, preview upgrade, save notice | no tdata; GUI items need a display |
+| `tests/test_image_cache.py` | original/preview LRU: item and byte limits, originals not downgraded by previews, clear | none |
+| `tests/test_grid_focus.py` | grid keyboard focus: move/page/bounds, auto-scroll into view; both modes' keys and focus ring | none; GUI items need a display |
+| `tests/test_gui_online.py` | API mode GUI: window build, queue branches, cell selection, language switch, code prompt round-trip; viewer cache reuse / cancel / oversized hint | display (no network) |
 | `tests/test_gui_cache.py` | local cache mode GUI: virtualized rendering, scroll performance, selection actions, language switch, open folder (including fallback) | real tdata + display |
 | `tests/test_gui_launcher.py` | unified launcher: mode-selection build, language switch, entering the chosen mode | display (no network) |
 | `tests/test_gui_consistency.py` | two-mode UI structure parity: action-bar layout, progress/status positions, section titles, empty state; shared card geometry / palette / styles; shift-click range and video badge | display |
@@ -225,6 +228,9 @@ python -m venv .venv
 - If your tdata has a **local passcode**, set `TGP_TDATA_PASSCODE` before running the
   real-tdata tests (test-process only; never written to the repository).
 - GUI tests are likewise skipped when there is no display (for example Linux without X).
+- CI (`.github/workflows/ci.yml`) runs the **full suite** on Ubuntu / Windows × Python 3.11–3.13:
+  Linux uses `xvfb-run -a` for a virtual display, so GUI tests execute too; tests that need real
+  tdata are still skipped. The release gate runs the same full suite.
 - The tests **never** rewrite your language preference (they only call
   `i18n.set_language`, never the preference-writing `on_lang_change`) and never write
   into tdata.
