@@ -18,11 +18,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageColor, ImageDraw, ImageOps
 
 from tgp.i18n import t
 
@@ -115,6 +116,19 @@ def rounded_pts(x1: float, y1: float, x2: float, y2: float, r: int,
             a = start + (math.pi / 2) * i / seg
             pts += [cx + r * math.cos(a), cy + r * math.sin(a)]
     return pts
+
+
+def oriented(im: Image.Image) -> Image.Image:
+    """按 EXIF 方向把照片转正；没有方向信息时原样返回。
+
+    手机照片常见 ``Orientation=6/8``（需要旋转 90°），不做这一步在查看器里
+    会横躺。Pillow 的 ``exif_transpose`` 同时处理旋转与镜像，且会移除方向标记，
+    重复调用是幂等的。
+    """
+    try:
+        return ImageOps.exif_transpose(im) or im
+    except Exception:
+        return im
 
 
 def round_corners(im: Image.Image, radius: int = 8) -> Image.Image:
@@ -330,6 +344,43 @@ LOG_NAME = "tg_picker"              # 三个入口共用同一个日志器
 _LOG_MAX_BYTES = 2 * 1024 * 1024    # 单个日志文件上限 2 MiB
 _LOG_BACKUPS = 3                    # 保留的历史文件数
 
+# 运行时登记的敏感串（api_hash、手机号、代理密码等）。日志落盘前统一替换成
+# ``***``：异常栈、第三方库的报错都可能顺手带出凭据，逐处小心不如出口兜底。
+_SECRETS: set[str] = set()
+_MIN_SECRET_LEN = 6                 # 过短的串（如验证码）替换会误伤普通数字
+
+
+def register_secret(value: str | None) -> None:
+    """登记一个敏感串；之后写日志时它会被替换成 ``***``。"""
+    if isinstance(value, str):
+        value = value.strip()
+        if len(value) >= _MIN_SECRET_LEN:
+            _SECRETS.add(value)
+
+
+def clear_secrets() -> None:
+    """清空登记表（仅供测试；正常运行时登记一次、进程结束即消失）。"""
+    _SECRETS.clear()
+
+
+class _SecretFilter(logging.Filter):
+    """在日志出口把已登记的敏感串替换成掩码。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _SECRETS:
+            return True
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        redacted = message
+        for secret in sorted(_SECRETS, key=len, reverse=True):
+            redacted = redacted.replace(secret, "***")
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
 
 class _LogWriter:
     """把 ``print()`` / traceback 的输出喂给 logging（pythonw 无控制台时使用）。
@@ -394,6 +445,7 @@ def enable_file_log(log_path: Path) -> Path | None:
         encoding="utf-8", errors="replace",
     )
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    handler.addFilter(_SecretFilter())
     logger.addHandler(handler)
 
     sys.stdout = _LogWriter(logger, logging.INFO)
@@ -434,8 +486,24 @@ def save_config(path: Path, data: dict, merge: bool = True,
         merged = load_config(path) if merge else {}
         merged.update(data)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(merged, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
+        text = json.dumps(merged, ensure_ascii=False, indent=2)
+        # 先写同目录临时文件再原子替换：写到一半断电/崩溃时，旧配置仍是完好的，
+        # 不会留下半截 JSON 让下次启动读不回凭据。
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            if mode is not None:
+                os.chmod(tmp_name, mode)
+            os.replace(tmp_name, path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         if mode is not None:
             path.chmod(mode)
     except Exception as exc:

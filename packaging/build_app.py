@@ -24,9 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 HIDDEN = [
     "tgp.ui.cache_app", "tgp.ui.online_app", "tgp.ui.launcher",
     "tgp.core.cache_source", "tgp.core.cache_service", "tgp.core.online_core",
+    "tgp.core.secret_store", "tgp.core.tdata_passcode",
     "tgp.ui_kit", "tgp.ui.lang", "tgp.ui.style", "tgp.ui.firstrun",
     "tgp.i18n", "tgp.app_paths", "tgp.paths",
     "Crypto", "Crypto.Cipher.AES",
+    # Telegram 7.3.1+ 本地密码（KD2/Argon2id）：argon2 在函数内惰性导入，
+    # 且含 C 扩展，必须显式收集。
+    "argon2", "argon2.low_level", "_argon2_cffi_bindings",
     # Pillow 的 ImageTk 是在 PhotoImage() 里**惰性**导入它的；PyInstaller 的 hook
     # 在 Linux 上不会自动带上这个模块，于是打包后每次 PIL→Tk 转换都会抛
     # ModuleNotFoundError（被上层静默吞掉）→ 缩略图与视频占位全部显示不出来。
