@@ -50,9 +50,17 @@ tg-picker/
 |---|---|
 | `tgp/core/cache_source.py` | Cache decryption and reading (TDEF, index, thumbnail cache, frame extraction, output-format filter) |
 | `tgp/core/cache_service.py` | Cache service layer: path constants, `load_cache()`, cache cleaning, config I/O |
-| `tgp/core/online_core.py` | API core: media detection/naming/proxy, `Worker`/`Prompter`, session hardening |
+| `tgp/core/online_core.py` | API core: media detection/naming/proxy, `Worker`/`Prompter`, session hardening, config I/O with DPAPI-encrypted secrets |
+| `tgp/core/secret_store.py` | Windows DPAPI credential encryption; passthrough elsewhere (file permissions apply) |
+| `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 local-passcode support (Argon2id/scrypt); legacy format stays in tg-scoop |
 | `launcher.py` | Thin root entry: calls `tgp.ui.launcher.main()` |
 | `tgp/ui/launcher.py` | **Unified launcher**: shows the mode-selection screen, then enters the chosen mode |
+| `tgp/ui/shell.py` | Shared workbench shell: top bar / sidebar / command bar / grid / action bar / status bar |
+| `tgp/ui/widgets.py` | Custom widgets: `PillButton`, `RailButton`, `EmptyState` |
+| `tgp/ui/card_renderer.py` | Thumbnail card rendering and info line |
+| `tgp/ui/virtual_grid.py` | Canvas virtualized thumbnail grid (reuses visible cells) |
+| `tgp/ui/dpi.py` | DPI scaling and default window geometry |
+| `tgp/ui/icons.py` | Shared line-icon drawing |
 | `tgp/ui/cache_app.py` | **Local cache mode** GUI (method ①) |
 | `tgp/ui/online_app.py` | **API mode** GUI (method ②, Telethon) |
 | `tgp/i18n.py` | Internationalization core: loads language resources, `t(key)` lookups, switches language and notifies the UI to refresh |
@@ -188,7 +196,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: skip the display-dependent GUI tests
 .venv\Scripts\python.exe -m pytest -m gui            :: GUI tests only
 .venv\Scripts\python.exe -m ruff check .             :: static checks
-.venv\Scripts\python.exe -m mypy                     :: type checks (8 pure-logic modules)
+.venv\Scripts\python.exe -m mypy                     :: type checks (10 pure-logic modules)
 ```
 
 > For debugging you can also run **`python launcher.py`** directly: launching from a terminal keeps
@@ -201,6 +209,8 @@ python -m venv .venv
 | `tests/test_cache_picker_logic.py` | loading the cache, output-type filter, saving (including no-overwrite on name clash), date subfolders, single-item export, cache cleaning (artifacts only), index reuse rate | real tdata |
 | `tests/test_online_core.py` | API core imports without Tk; proxy/naming helpers | none |
 | `tests/test_cache_service.py` | cache service imports without Tk; rebuildable artifact paths | none |
+| `tests/test_security.py` | DPAPI config encryption, log redaction, atomic config writes, Windows reserved device names | none |
+| `tests/test_tdata_passcode.py` | 7.3.1 KD2 local passcode: Argon2id / scrypt / legacy PBKDF2 fallback / error mapping | none (synthetic fixtures); optional real-tdata case |
 | `tests/test_ui_kit.py` | path helpers (numeric suffix, never overwrite); console-less log capture; hardware detection and concurrency tier recommendation | none |
 | `tests/test_gui_online.py` | API mode GUI: window build, queue branches, cell selection, language switch, code prompt round-trip | display (no network) |
 | `tests/test_gui_cache.py` | local cache mode GUI: virtualized rendering, scroll performance, selection actions, language switch, open folder (including fallback) | real tdata + display |
@@ -212,6 +222,8 @@ python -m venv .venv
 
 - When no tdata is found those tests are **skipped** (not failed); point at one with the
   `TDATA_PATH` environment variable, e.g. `set TDATA_PATH=D:\Telegram\tdata`.
+- If your tdata has a **local passcode**, set `TGP_TDATA_PASSCODE` before running the
+  real-tdata tests (test-process only; never written to the repository).
 - GUI tests are likewise skipped when there is no display (for example Linux without X).
 - The tests **never** rewrite your language preference (they only call
   `i18n.set_language`, never the preference-writing `on_lang_change`) and never write
@@ -248,8 +260,9 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 
 - `ruff` runs only deterministic checks (`E/F/I/UP/B`, plus McCabe complexity `C90 <= 15` and
   naming `N`) and performs **no** reformatting; `_vendor/` is excluded.
-- `mypy` covers only the **pure-logic** modules (`cache_source`, `cache_service`, `online_core` and the shared leaf modules
-  `ui_kit` / `ui_lang` / `ui_style` / `i18n` / `app_paths`); the two large GUI files are not
+- `mypy` covers only the **pure-logic** modules (`core/cache_source`, `core/cache_service`,
+  `core/online_core`, `core/secret_store`, `core/tdata_passcode` and the shared leaf modules
+  `ui_kit` / `ui/lang` / `ui/style` / `i18n` / `app_paths`); the two large GUI files are not
   included yet.
 - Line endings are enforced by `.gitattributes`: source and config are LF, `.cmd`/`.bat`
   are CRLF. If you cloned the repository before these rules existed, normalise once:

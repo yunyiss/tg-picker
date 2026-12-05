@@ -100,7 +100,8 @@ bulk-export with another tool first.
 1. Double-click **`run.cmd`** and click **"Local cache mode"** on the selection screen
 2. Confirm the `tdata folder` (the official install location and common portable
    locations are probed automatically; you can also click **Browse**); if you set a
-   Telegram **passcode**, enter it
+   Telegram **passcode**, enter it (the new 7.3.1 passcode format is supported; wrong passcode
+   and unsupported formats are reported separately)
 3. The first screen keeps only the main flow: **tdata / passcode / Start scan**.
    Click **More settings** to expand the advanced options:
    - **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
@@ -123,8 +124,10 @@ bulk-export with another tool first.
 5. Pick from the thumbnail wall:
    - **Click** to select (turns blue with a check); click again to deselect
    - **Shift + click** to select a range
-   - **Double-click** to **save** that item into the "Save to" folder (it asks for
-     confirmation first; the full path then appears in the status bar)
+   - **Double-click** (or press **Enter**) to open the **viewer**, then click **Save** there
+     — a stray double-click no longer writes a file
+   - **Arrow keys** move the focus, **Space** toggles selection, **Home/End** jump to the
+     first/last item, **PgUp/PgDn** page, **Ctrl+S** saves the selection
    - **Ctrl+A** selects all current results / **Esc** clears the selection
 6. Choose the **Save to** folder (you can click **Open folder** to open it in the file
    manager — falling back to copying the path to the clipboard if that fails) → click
@@ -181,9 +184,11 @@ never scrolled past in the client).
    verification asks for the password as well)
 3. Enter the group/channel (`@username`, a `t.me` link, an invite link, or a numeric ID)
    → **Load media**
-4. Click to select / **double-click = confirm, then save that one** → **Save selected**.
-   The save button is disabled without a selection; **Cancel** only appears while loading
-   or downloading
+4. Click to select; **double-click** (or press **Enter**) to open the viewer: the thumbnail
+   appears first and the original is downloaded only after you click **Load original**;
+   **Save** in the viewer saves the current item (with confirmation). You can also use
+   **Save selected** at the bottom for a batch. The save button is disabled without a
+   selection; **Cancel** only appears while loading or downloading
 5. **Show log** in the command bar opens the drawer; drag its top handle to resize, and
    drag it all the way down to collapse
 
@@ -194,16 +199,70 @@ never scrolled past in the client).
 - Gentle rate limiting and FloodWait retries are built in, but avoid pulling thousands
   of messages in a burst
 - `tg_picker_session.session` is equivalent to your login credentials — **do not share it**;
-  keep `api_hash` private too. Both files (plus the phone number and proxy string in
-  `config.json`) are stored **unencrypted** in the data directory: on POSIX their
-  permissions are tightened to `0600` after writing (the session file is hardened at
-  startup and after every successful sign-in). **On Windows `os.chmod` only toggles the
-  read-only bit and cannot restrict other users**, so there you rely on the data
-  directory's own ACL (e.g. choose the user directory, or restrict it to your account).
+  keep `api_hash` private too. The session file is a plaintext SQLite database managed by
+  Telethon. In `config.json`, `api_hash` / phone number / proxy string are **encrypted with
+  Windows DPAPI on Windows**: the ciphertext is bound to the current Windows account, so it
+  cannot be decrypted after switching accounts or machines — just re-enter the credentials.
+  `api_id` is not sensitive and stays plaintext. On POSIX both files get `0600` permissions
+  (the session file is hardened at startup and after every successful sign-in).
+  **`os.chmod` on Windows does not restrict other users**, so the session file still relies
+  on the data directory's own ACL (e.g. choose the user directory, or restrict it to your
+  account).
 
 ---
 
-## 4. Data directory and runtime artifacts
+## 4. Media viewer and shortcuts (both modes)
+
+Double-click a thumbnail (or focus a card and press **Enter**) to open the **media viewer**.
+Confirm the full picture first, then decide whether to save — no more accidental writes.
+
+- Images fit the window; scroll to zoom, drag to pan; `+` / `-` zoom, `0` fits,
+  **double-click** toggles between fit and 100%
+- Video covers and small images also fill the window; if the source is only around
+  160 px, enlarging it will inevitably look soft. The bottom bar shows the actual pixel
+  size, so you can tell whether the softness comes from a small source rather than from
+  the viewer. In API mode, click **Load original** for a sharper version
+- Within one run, loaded originals / sharper previews are cached (a few most recent
+  images, evicted by memory footprint); reopening the same item does not decrypt or
+  download it again
+- The top bar shows the position and zoom percentage; **Save** saves the current item
+  (still asks for confirmation) and reports success/failure inside the viewer
+- Videos show a cover and a hint only (no inline playback); use **Save** when you need the file
+- API mode shows the thumbnail first and downloads the original only when you click
+  **Load original**:
+  - 32 MB / 80-megapixel limit; larger images report "Original is too large"
+  - Elapsed seconds are shown while loading; when the total size is known it shows the
+    real percentage and downloaded / total; after 90 seconds it reports a timeout and
+    lets you retry in place
+  - A sharper medium preview loads automatically after opening; if it fails, the
+    thumbnail stays
+  - Closing the viewer or switching to another item cancels the in-flight original /
+    preview download, so it does not keep using bandwidth in the background
+- Photos are rotated according to their EXIF orientation
+
+> Known limitations: fullscreen (F11) does not remember secondary-screen position or
+> per-monitor DPI yet; videos are not played inline.
+
+### Shortcuts
+
+| Key | Thumbnail wall | Viewer |
+|---|---|---|
+| `←` / `→` / `↑` / `↓` | Move focus | Previous / next |
+| `Space` | Toggle selection | — |
+| `Enter` | Open viewer | Save current |
+| `Ctrl+S` | Save selection | Save current |
+| `PgUp` / `PgDn` | Page up / down | — |
+| `Home` / `End` | First / last | First / last |
+| `+` / `-` | — | Zoom in / out |
+| `0` | — | Fit to window |
+| Double-click | — | Fit / 100% |
+| `F11` | — | Toggle fullscreen |
+| `Esc` | Clear selection | Exit fullscreen / close viewer |
+| `Ctrl+A` | Select all current results | — |
+
+---
+
+## 5. Data directory and runtime artifacts
 
 **Runtime artifacts: written to the "data directory" (not tracked in version control)**:
 
@@ -229,7 +288,7 @@ On first run you choose where data is stored (delete that folder to clean everyt
 
 ---
 
-## 5. Compliance
+## 6. Compliance
 
 This tool only reads and saves content **you are entitled to access**, locally: it does
 not break into servers, bypass Telegram's server-side restrictions, host content, or
@@ -239,7 +298,7 @@ Please follow the laws of your jurisdiction and the rules set by content owners.
 
 ---
 
-## 6. Languages (i18n)
+## 7. Languages (i18n)
 
 Both interfaces ship with **Chinese / English** support and **default to Chinese**.
 A `中文 ｜ English` segmented button in the top-right corner switches the **entire
@@ -249,7 +308,7 @@ dialog update live) with no restart required.
 ### Where the preference is stored
 
 The language preference lives in **`language.json`** inside the **data directory**
-(see section 4; in portable mode that is the `data/` folder next to the program):
+(see section 5; in portable mode that is the `data/` folder next to the program):
 
 ```json
 { "lang": "zh" }
@@ -261,7 +320,7 @@ picker opens in English too. The file is local runtime configuration, is listed 
 
 ---
 
-## 7. Developer documentation
+## 8. Developer documentation
 
 For **developer-facing** content — layout, file-by-file notes, where the decryption core
 comes from and its boundaries, the i18n implementation (resource-file format / adding a
@@ -270,7 +329,7 @@ language), testing, packaging and release, and code style — see
 
 ---
 
-## 8. License
+## 9. License
 
 This project is released under the **MIT License** — see [LICENSE](LICENSE).
 

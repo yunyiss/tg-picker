@@ -47,9 +47,17 @@ tg-picker/
 |---|---|
 | `tgp/core/cache_source.py` | 缓存解密与读取（TDEF、索引、缩略图缓存、抽帧、输出格式过滤） |
 | `tgp/core/cache_service.py` | 缓存服务层：路径常量、`load_cache()`、清理缓存、配置读写 |
-| `tgp/core/online_core.py` | API 核心：媒体识别/命名/代理、`Worker`/`Prompter`、会话权限收紧 |
+| `tgp/core/online_core.py` | API 核心：媒体识别/命名/代理、`Worker`/`Prompter`、会话权限收紧、配置读写（敏感字段 DPAPI 加密） |
+| `tgp/core/secret_store.py` | Windows DPAPI 凭据加解密；非 Windows 原样返回，交给文件权限 |
+| `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 本地密码（Argon2id/scrypt）适配；旧格式交给 tg-scoop |
 | `launcher.py` | 根入口薄壳：调用 `tgp.ui.launcher.main()` |
 | `tgp/ui/launcher.py` | **统一启动入口**：先展示模式选择界面，再进入对应模式 |
+| `tgp/ui/shell.py` | 两模式共用工作台外壳：顶栏 / 侧栏 / 命令栏 / 网格区 / 操作条 / 状态栏 |
+| `tgp/ui/widgets.py` | 自绘控件：`PillButton`、`RailButton`、`EmptyState` |
+| `tgp/ui/card_renderer.py` | 缩略图卡片绘制与信息行 |
+| `tgp/ui/virtual_grid.py` | Canvas 虚拟化缩略图网格（可见项复用） |
+| `tgp/ui/dpi.py` | DPI 换算与默认窗口尺寸 |
+| `tgp/ui/icons.py` | 统一线性图标绘制 |
 | `tgp/ui/cache_app.py` | **本地缓存模式** GUI（方法①） |
 | `tgp/ui/online_app.py` | **API 模式** GUI（方法②，Telethon） |
 | `tgp/i18n.py` | 国际化内核：载入语言资源、`t(key)` 取词、切换语言并通知界面刷新 |
@@ -172,7 +180,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: 跳过需要显示器的 GUI 用例
 .venv\Scripts\python.exe -m pytest -m gui            :: 只跑 GUI 用例
 .venv\Scripts\python.exe -m ruff check .             :: 静态检查
-.venv\Scripts\python.exe -m mypy                     :: 类型检查（8 个纯逻辑模块）
+.venv\Scripts\python.exe -m mypy                     :: 类型检查（10 个纯逻辑模块）
 ```
 
 > 调试时也可直接 **`python launcher.py`**：从终端启动会保留控制台输出；只有用 `run.cmd`（`pythonw`）
@@ -185,6 +193,8 @@ python -m venv .venv
 | `tests/test_cache_picker_logic.py` | 读取缓存、输出类型过滤、保存（含重名不覆盖）、按日期分目录、单条导出、清理缓存（只删缓存产物）、索引复用率 | 需真实 tdata |
 | `tests/test_online_core.py` | API 核心无 Tk 导入、代理/命名等纯工具函数 | 无 |
 | `tests/test_cache_service.py` | 缓存服务无 Tk 导入、可清理产物路径 | 无 |
+| `tests/test_security.py` | DPAPI 配置加解密、日志脱敏、配置原子写入、Windows 保留设备名 | 无 |
+| `tests/test_tdata_passcode.py` | 7.3.1 KD2 本地密码：Argon2id / scrypt / 旧 PBKDF2 回退 / 错误映射 | 无（合成夹具）；真实 tdata 用例可选 |
 | `tests/test_ui_kit.py` | 路径工具（重名加序号、绝不覆盖）；无控制台日志接管；硬件检测与并发档位推荐 | 无 |
 | `tests/test_gui_online.py` | API 模式 GUI：建窗、队列分支、单元格选中、语言切换、验证码回填 | 需显示器（不联网） |
 | `tests/test_gui_cache.py` | 本地缓存模式 GUI：虚拟化渲染、滚动性能、选择操作、语言切换、打开目录（含失败回退） | 需真实 tdata + 显示器 |
@@ -196,6 +206,8 @@ python -m venv .venv
 
 - 找不到 tdata 时相关用例会**跳过**（`skip`，不算失败）；可用环境变量
   `TDATA_PATH` 指定：`set TDATA_PATH=D:\Telegram\tdata`。
+- 若本机 tdata 设了**本地锁定密码**，跑真实 tdata 用例前设置 `TGP_TDATA_PASSCODE`
+  （只用于测试进程，不写入仓库）；未设置时相关用例会按「需要密码」失败。
 - 没有显示器（如 Linux 无 X）时 GUI 用例同样会跳过。
 - 测试**不会**改写你的语言偏好（只调 `i18n.set_language`，不调会写
   `language.json` 的 `on_lang_change`），也不会写入 tdata。
@@ -227,7 +239,7 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 ## 八、代码风格
 
 - `ruff` 只启用确定性检查（`E/F/I/UP/B`，外加圈复杂度 `C90≤15` 与命名 `N`），**不做**格式化重排；`_vendor/` 不参与检查。
-- `mypy` 只覆盖**纯逻辑**模块（`cache_source`、`cache_service`、`online_core` 与共享叶子模块 `ui_kit` / `ui_lang` / `ui_style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
+- `mypy` 只覆盖**纯逻辑**模块（`core/cache_source`、`core/cache_service`、`core/online_core`、`core/secret_store`、`core/tdata_passcode` 与共享叶子模块 `ui_kit` / `ui/lang` / `ui/style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
 - 换行符由 `.gitattributes` 约束：源码与配置 LF、`.cmd`/`.bat` 为 CRLF。
   若在引入这些约定之前克隆过仓库，执行一次归一即可：
 
