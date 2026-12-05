@@ -34,8 +34,9 @@ from pathlib import Path
 from PIL import Image, ImageFile
 
 from tgp import paths
+from tgp.core import tdata_passcode
 from tgp.i18n import t
-from tgp.ui_kit import LOG_NAME, THUMB, unique_path
+from tgp.ui_kit import LOG_NAME, THUMB, oriented, unique_path
 
 # 缓存里可能存在"只缓存了一部分"的媒体，允许截断解码以尽量出图
 ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -245,6 +246,14 @@ class PasscodeRequiredError(CacheError):
     """该 tdata 设有本地锁定密码。"""
 
 
+class WrongPasscodeError(CacheError):
+    """已提供本地密码但校验失败（与「未提供密码」区分）。"""
+
+
+class UnsupportedPasscodeError(CacheError):
+    """该 tdata 使用了当前版本不支持的密码 KDF（如缺少 argon2 支持）。"""
+
+
 class MediaTooLargeError(CacheError):
     """单个媒体明文超过 ``MAX_DECRYPT_BYTES``，无法整份读进内存。
 
@@ -363,6 +372,7 @@ def make_thumb(data: bytes, kind: str) -> Image.Image | None:
         return None
     try:
         with Image.open(io.BytesIO(data)) as im:
+            im = oriented(im)
             im = im.convert("RGB")
             im.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
             return im
@@ -393,9 +403,18 @@ class CacheReader:
         self._tdef_offset = tdef_offset
         self._reader = tdata_reader_cls(tdata)
         try:
-            local_key = self._reader.read_local_key(passcode)
+            if tdata_passcode.has_kd2(tdata):
+                local_key = tdata_passcode.read_kd2_local_key(tdata, passcode)
+            else:
+                local_key = self._reader.read_local_key(passcode)
         except password_required_error as exc:
             raise PasscodeRequiredError(t("cs.err_passcode")) from exc
+        except tdata_passcode.PasscodeError as exc:
+            if exc.kind == "unsupported":
+                detail = exc.detail or "argon2id"
+                raise UnsupportedPasscodeError(
+                    t("cs.err_passcode_unsupported", kdf=detail)) from exc
+            raise WrongPasscodeError(t("cs.err_passcode_wrong")) from exc
         self._decryptor = cache_decryptor_cls(local_key)
 
     def cache_roots(self) -> list[Path]:

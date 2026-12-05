@@ -55,6 +55,36 @@ def tdata_dir() -> Path:
     return found
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _real_tdata_passcode():
+    """真实 tdata 设了本地锁定密码时，自动给用例补上密码。
+
+    只在设置了 ``TGP_TDATA_PASSCODE`` 时生效；CI/无锁环境完全不受影响。
+    这样测试代码不必到处写密码，也不会把密码写进仓库。
+    """
+    tdata_passcode = os.environ.get("TGP_TDATA_PASSCODE", "").strip()
+    if not tdata_passcode:
+        yield
+        return
+    from tgp.core import cache_source as cs
+
+    real = cs.CacheReader
+    real_tdata = _find_tdata()
+
+    class _WithPasscode(real):  # type: ignore[misc, valid-type]
+        def __init__(self, tdata, passcode: str = "") -> None:
+            if (not passcode and real_tdata is not None
+                    and Path(tdata).resolve() == real_tdata.resolve()):
+                passcode = tdata_passcode
+            super().__init__(tdata, passcode)
+
+    cs.CacheReader = _WithPasscode  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        cs.CacheReader = real  # type: ignore[assignment]
+
+
 @pytest.fixture(scope="session")
 def _tk_session_root():
     """整个测试会话只创建一个 Tk 解释器。

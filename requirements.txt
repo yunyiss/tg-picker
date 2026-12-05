@@ -4,6 +4,10 @@ Pillow>=10.0,<12
 # 直读 tdata 缓存所需（方法①）：TDEF 缓存的 AES 解密
 pycryptodome>=3.19,<4
 
+# Telegram Desktop 7.3.1+ 的本地密码（KD2 / Argon2id wrap）需要；
+# 旧版 PBKDF2 路径不依赖它，但新版 tdata 会用到，故作为必装依赖。
+argon2-cffi>=25.1,<26
+
 # 视频缩略图：自带静态 ffmpeg，用于从视频抽首帧（无需系统装 ffmpeg）
 imageio-ffmpeg>=0.4,<1
 

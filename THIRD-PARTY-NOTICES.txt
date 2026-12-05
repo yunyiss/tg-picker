@@ -39,6 +39,9 @@ The bundle contains the Python runtime plus the libraries below (see
 
 - Pillow — MIT-CMU
 - pycryptodome — BSD, Public Domain
+- argon2-cffi — MIT
+- argon2-cffi-bindings — MIT
+- cffi — MIT
 - Telethon — MIT
 - PySocks — BSD
 - python-socks — Apache-2.0
