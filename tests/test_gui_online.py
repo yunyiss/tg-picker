@@ -14,6 +14,7 @@ import threading
 import time
 
 import pytest
+from PIL import Image
 
 from tgp import i18n
 from tgp.core import online_core as oc
@@ -250,6 +251,99 @@ def test_online_double_click_confirms_before_download(tk_root, monkeypatch):
     app.preview_item(item)
     assert submitted == [i18n.t("online.task.preview")], submitted
     app._on_close()
+
+
+@pytest.mark.gui
+def test_online_viewer_reuses_cached_original(tk_root):
+    """本次运行已加载过原图时，再打开查看器应直接复用，不再请求下载。"""
+    app = tp.App(tk_root)
+    try:
+        item = tp.MediaItem(msg_id=7, date=datetime.datetime(2026, 10, 10),
+                            kind="photo", size=100, file_name=None,
+                            mime="image/jpeg", msg=_FakeMsg())
+        original = Image.new("RGB", (80, 60), "green")
+        app._viewer_images.put(item.msg_id, original, True)
+
+        result = app._viewer_thumb(item)
+        assert result.image is original
+        assert result.original is True
+        assert result.note_key is None
+        assert app._viewer_can_load(item) is True   # 缓存命中时由 original 标志隐藏按钮
+    finally:
+        app._on_close()
+
+
+@pytest.mark.gui
+def test_online_viewer_thumb_reports_oversized(tk_root):
+    """超过原图上限时，首屏就应带「原图过大」提示，而不是悄悄隐藏按钮。"""
+    app = tp.App(tk_root)
+    try:
+        item = tp.MediaItem(msg_id=1, date=datetime.datetime(2026, 10, 10),
+                            kind="photo", size=oc.VIEWER_MAX_BYTES + 1,
+                            file_name=None, mime="image/jpeg", msg=_FakeMsg())
+        item.thumb = object()
+        result = app._viewer_thumb(item)
+        assert result.note_key == "viewer.original_too_large"
+        assert app._viewer_can_load(item) is False
+    finally:
+        app._on_close()
+
+
+@pytest.mark.gui
+def test_online_single_done_notifies_viewer(tk_root):
+    """查看器内的保存完成后，结果应回到查看器里提示。"""
+    app = tp.App(tk_root)
+
+    class _FakeViewer:
+        def __init__(self):
+            self.calls = []
+
+        def winfo_exists(self):
+            return True
+
+        def show_notice(self, key, **kw):
+            self.calls.append((key, kw))
+
+        def close(self):
+            pass
+
+    viewer = _FakeViewer()
+    app.viewer = viewer
+    try:
+        app._msg_single_done(("single_done", 1, "/tmp/a.jpg", None))
+        assert viewer.calls == [("viewer.saved", {"name": "a.jpg"})]
+        app._msg_single_done(("single_done", 1, None, "boom"))
+        assert viewer.calls[-1] == ("viewer.save_failed", {"detail": "boom"})
+    finally:
+        app.viewer = None
+        app._on_close()
+
+
+@pytest.mark.gui
+def test_online_cancel_viewer_loads(tk_root):
+    """关闭/切换查看器时应取消在途的原图与预览请求。"""
+    app = tp.App(tk_root)
+
+    class _Future:
+        def __init__(self):
+            self.cancelled = False
+
+        def done(self):
+            return False
+
+        def cancel(self):
+            self.cancelled = True
+
+    first, second = _Future(), _Future()
+    app._viewer_future = first
+    app._viewer_preview_future = second
+    try:
+        app._cancel_viewer_loads()
+        assert first.cancelled and second.cancelled
+        assert app._viewer_future is None
+        assert app._viewer_preview_future is None
+    finally:
+        app._on_close()
 
 
 @pytest.mark.gui

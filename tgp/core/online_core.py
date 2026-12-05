@@ -17,6 +17,7 @@ import queue
 import re
 import threading
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from telethon.tl.types import (
 )
 
 from tgp import app_paths, ui_kit
+from tgp.core import secret_store
 from tgp.i18n import t
 from tgp.ui_kit import THUMB, unique_path
 
@@ -52,6 +54,22 @@ THUMB_CONCURRENCY = 3
 # 照片"整份原件兜底"的体积上限：超过（或体积未知）就放弃——宁可显示占位图，
 # 也不把大文件整份读进内存。视频 / 文件则**不做**整文件兜底（见 _thumb_bytes）。
 WHOLE_FILE_MAX_BYTES = 16 * 1024 * 1024
+# 查看器「按需加载原图」的上限：超过就不下载（宁可让用户看缩略图）。
+VIEWER_MAX_BYTES = 32 * 1024 * 1024
+VIEWER_MAX_PIXELS = 80_000_000
+# 查看器原图下载的超时（秒）：断网时底层连接可能重试很久，界面不能无限等。
+VIEWER_DOWNLOAD_TIMEOUT = 90
+# 打开查看器时自动拉的中等预览：体积小、失败就继续用 160px 缩略图。
+VIEWER_PREVIEW_BYTES = 8 * 1024 * 1024
+VIEWER_PREVIEW_TIMEOUT = 30
+
+
+class OriginalTooLargeError(Exception):
+    """查看器原图超过体积或像素上限。"""
+
+
+class OriginalTimeoutError(Exception):
+    """查看器原图下载超时。"""
 
 IMAGE_EXT = {"image/jpeg": ".jpg", "image/png": ".png",
              "image/webp": ".webp", "image/gif": ".gif"}
@@ -59,33 +77,78 @@ VIDEO_EXT = {"video/mp4": ".mp4", "video/webm": ".webm",
              "video/quicktime": ".mov", "video/x-matroska": ".mkv"}
 
 _ILLEGAL = '<>:"/\\|?*'
+# Windows 保留设备名：即使带扩展名（如 CON.jpg）也建不出来，统一加前缀规避。
+_RESERVED_NAMES = (
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 _PROXY_KINDS = {"socks5": "socks5", "socks4": "socks4", "http": "http", "https": "http"}
 
 
 # --------------------------------------------------------------------------
 # 配置
 # --------------------------------------------------------------------------
+# 需要静态加密的字段（api_id 只是应用编号，单独泄露无意义，保持明文便于排查）。
+_SECRET_KEYS = ("api_hash", "phone", "proxy")
+
+
+def _register_secrets(cfg: dict) -> None:
+    """把配置里的凭据登记给日志出口，避免异常栈把明文带进日志文件。"""
+    ui_kit.register_secret(cfg.get("api_hash"))
+    ui_kit.register_secret(cfg.get("phone"))
+    proxy = cfg.get("proxy")
+    if isinstance(proxy, str) and proxy:
+        parsed = parse_proxy(proxy)
+        if parsed is not None and len(parsed) == 6:
+            ui_kit.register_secret(parsed[5])      # 代理密码
+
+
 def load_config() -> dict:
-    """读取本工具的本地配置（路径固定为 config.json）。"""
-    return ui_kit.load_config(CONFIG_PATH)
+    """读取本工具的本地配置（路径固定为 config.json）。
+
+    敏感字段在 Windows 上是 DPAPI 密文，这里统一解密后再交给界面；
+    旧版本留下的明文原样返回（下次保存时自动升级为密文）。
+    """
+    cfg = ui_kit.load_config(CONFIG_PATH)
+    for key in _SECRET_KEYS:
+        value = cfg.get(key)
+        if isinstance(value, str):
+            cfg[key] = secret_store.unprotect(value)
+    _register_secrets(cfg)
+    return cfg
 
 
 def save_config(data: dict) -> None:
     """把配置合并写回 config.json。
 
-    配置里含 api_hash 等凭据，写后把权限收紧到 0o600（仅当前用户可读写）。
+    敏感字段先加密（Windows DPAPI，其它平台退化为明文）再落盘，并把文件权限
+    收紧到 0o600（仅当前用户可读写；Windows 上该位只影响只读属性）。
     """
-    ui_kit.save_config(CONFIG_PATH, data, mode=0o600)
+    payload = dict(data)
+    for key in _SECRET_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str):
+            payload[key] = secret_store.protect(value)
+    ui_kit.save_config(CONFIG_PATH, payload, mode=0o600)
 
 
 # --------------------------------------------------------------------------
 # 工具函数
 # --------------------------------------------------------------------------
 def sanitize(name: str, maxlen: int = 120) -> str:
-    """把字符串净化成 Windows 可用的文件名片段。"""
+    """把字符串净化成 Windows 可用的文件名片段。
+
+    除非法字符、控制字符与结尾的点/空格外，还要规避 ``CON`` / ``NUL`` /
+    ``COM1`` 这类保留设备名——它们即使带扩展名也无法创建。
+    """
     cleaned = "".join("_" if (c in _ILLEGAL or ord(c) < 32) else c for c in name)
     cleaned = cleaned.rstrip(" .")[:maxlen]
-    return cleaned or "unnamed"
+    if not cleaned:
+        return "unnamed"
+    if cleaned.split(".", 1)[0].upper() in _RESERVED_NAMES:
+        cleaned = "_" + cleaned[:maxlen - 1]
+    return cleaned
 
 
 def classify(msg) -> str | None:
@@ -367,6 +430,11 @@ class Worker:
         """
         try:
             self.cancel.clear()          # 上一次的取消不应影响本次登录
+            # 本次输入的凭据也登记脱敏：登录失败时异常信息里可能带出手机号/哈希。
+            ui_kit.register_secret(api_hash)
+            ui_kit.register_secret(phone)
+            if proxy is not None and len(proxy) == 6:
+                ui_kit.register_secret(proxy[5])
             self.post("log", t("online.log.connecting", api_id=api_id))
             self.client = TelegramClient(SESSION_PATH, api_id, api_hash, proxy=proxy)
             await self.client.connect()
@@ -572,6 +640,81 @@ class Worker:
                 continue
         return b""
 
+    async def fetch_original(
+            self, it: MediaItem,
+            progress_cb: Callable[[int, int | None], None] | None = None
+    ) -> Image.Image | None:
+        """按需拉取一张图片的原图（供查看器使用）。
+
+        不走 ``post`` / ``busy``：调用方（查看器的工作线程）通过
+        ``run_coroutine_threadsafe`` 直接等待返回值，避免与批处理任务的状态机
+        互相干扰。``progress_cb`` 会在下载过程中收到 ``(已下载字节, 总字节)``；
+        超过 ``VIEWER_MAX_BYTES`` 或像素上限时抛 :class:`OriginalTooLargeError`。
+        """
+        if it.kind != "photo":
+            return None
+        if it.size is not None and it.size > VIEWER_MAX_BYTES:
+            raise OriginalTooLargeError
+        client = self.client
+        if client is None:
+            raise RuntimeError("Telegram client is not connected")
+
+        def _on_progress(current: int, total: int | None) -> None:
+            if progress_cb is not None:
+                try:
+                    progress_cb(current, total)
+                except Exception:
+                    pass
+
+        buf = io.BytesIO()
+        try:
+            await asyncio.wait_for(
+                client.download_media(it.msg, file=buf,
+                                      progress_callback=_on_progress),
+                timeout=VIEWER_DOWNLOAD_TIMEOUT,
+            )
+        except TimeoutError as exc:
+            raise OriginalTimeoutError from exc
+        data = buf.getvalue()
+        if not data:
+            return None
+        if len(data) > VIEWER_MAX_BYTES:
+            raise OriginalTooLargeError
+        with Image.open(io.BytesIO(data)) as im:
+            if im.width * im.height > VIEWER_MAX_PIXELS:
+                raise OriginalTooLargeError
+            im.load()
+            return ui_kit.oriented(im).convert("RGB")
+
+    async def fetch_preview(self, it: MediaItem) -> Image.Image | None:
+        """拉一张较大的预览图（Telegram 的 thumb=0），用于打开查看器时的自动升级。
+
+        比 160px 缩略图清晰得多，但远小于原图；失败/超限一律返回 ``None``，
+        由界面继续显示原缩略图，不向用户报错。
+        """
+        if it.kind != "photo":
+            return None
+        client = self.client
+        if client is None:
+            return None
+        buf = io.BytesIO()
+        try:
+            await asyncio.wait_for(
+                client.download_media(it.msg, file=buf, thumb=0),
+                timeout=VIEWER_PREVIEW_TIMEOUT,
+            )
+        except Exception:
+            return None
+        data = buf.getvalue()
+        if not data or len(data) > VIEWER_PREVIEW_BYTES:
+            return None
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+                return ui_kit.oriented(im).convert("RGB")
+        except Exception:
+            return None
+
     async def load_thumbs(self, items: list[MediaItem]) -> None:
         """并发拉取缩略图并投递给界面；取不到的投 None（界面显示"无预览"）。
 
@@ -589,8 +732,8 @@ class Worker:
                     data = await self._thumb_bytes(it)
                     if not data:
                         raise ValueError("无缩略图数据")
-                    img: Image.Image = Image.open(io.BytesIO(data))
-                    img = img.convert("RGB")
+                    with Image.open(io.BytesIO(data)) as raw:
+                        img = ui_kit.oriented(raw).convert("RGB")
                     img.thumbnail((THUMB, THUMB), Image.Resampling.LANCZOS)
                     self.post("thumb", it.msg_id, img)
                 except Exception:
@@ -679,13 +822,18 @@ class Worker:
 
     async def download_single(self, it: MediaItem, out_dir: Path) -> None:
         """双击预览：把这一条原件下载到输出目录。"""
+        path: Path | None = None
+        err: str | None = None
         try:
             out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             path = await self._download_one(it, out_dir)
             self.post("log", t("online.log.downloaded", path=path))
         except Exception as exc:
+            err = f"{exc.__class__.__name__}: {exc}"
             self.post("log", t("online.log.dl_single_failed",
                                name=exc.__class__.__name__, exc=exc))
         finally:
+            self.post("single_done", it.msg_id,
+                      str(path) if path is not None else None, err)
             self.post("busy", False)

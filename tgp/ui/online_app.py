@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import queue
 import tkinter as tk
 import tkinter.font as tkfont
@@ -24,8 +26,12 @@ from PIL import ImageTk
 
 from tgp import app_paths, i18n, ui_kit
 from tgp.core.online_core import (
+    VIEWER_MAX_BYTES,
+    VIEWER_PREVIEW_TIMEOUT,
     WHOLE_FILE_MAX_BYTES,
     MediaItem,
+    OriginalTimeoutError,
+    OriginalTooLargeError,
     Prompter,
     Worker,
     harden_session_file,
@@ -41,6 +47,8 @@ from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
 from tgp.ui.dpi import scale
+from tgp.ui.grid_focus import GridFocus, GridNavMixin
+from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (
@@ -56,6 +64,7 @@ from tgp.ui.style import (
     FG,
     SUB,
 )
+from tgp.ui.viewer import LoadResult, MediaViewer, ViewerItem
 from tgp.ui.virtual_grid import VirtualThumbGrid
 from tgp.ui.widgets import EmptyState, PillButton
 from tgp.ui_kit import (  # noqa: F401 - CORNER/IMG_BOX/TAG_* 由一致性测试直接读取
@@ -95,7 +104,7 @@ def _app_title() -> str:
 # --------------------------------------------------------------------------
 # GUI
 # --------------------------------------------------------------------------
-class App(LangMixin):
+class App(LangMixin, GridNavMixin):
     """在线挑选器主窗口（Frame 网格 + Canvas 滚动）。
 
     语言切换的通用机制继承自 :class:`ui_lang.LangMixin`，本类只补差异部分。
@@ -114,6 +123,11 @@ class App(LangMixin):
         self.next_offset = 0
         self.exhausted = False
         self.columns = 0
+        self.focus = GridFocus()      # 键盘焦点（-1 = 尚未进入键盘导航）
+        self.viewer: MediaViewer | None = None   # 当前打开的查看器
+        self._viewer_images = ImageCache()        # 关闭查看器后仍保留最近几张原图
+        self._viewer_future: concurrent.futures.Future | None = None
+        self._viewer_preview_future: concurrent.futures.Future | None = None
         self._spacer_col = 0          # 上一次的右侧 spacer 列号（见 relayout）
         self._thumb_done = 0
         self._thumb_total = 0
@@ -366,6 +380,7 @@ class App(LangMixin):
         self.win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self._view_job = None
         self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.canvas.bind("<Button-1>", self._on_canvas_click)
         self.canvas.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._on_wheel))
         self.canvas.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
         # X11（Linux）的滚轮事件是 Button-4/5，**不是** <MouseWheel>；画布（网格空白区）
@@ -394,6 +409,7 @@ class App(LangMixin):
         self._sync_empty_state()
         self._empty_shown = False
         self._update_empty_hint()
+        self.bind_grid_keys()
 
     def _empty_action(self) -> None:
         """空状态主按钮：未登录去「登录」页，已登录去「加载」页。"""
@@ -774,19 +790,24 @@ class App(LangMixin):
         """解除条目对单元格图元的引用（单元格会被复用给别的条目）。"""
         it.card = it.img = it.img_txt = it.tag = it.tag_txt = None
         it.info = it.info_size = it.band = it.check = None
-        it.badge_ring = it.badge = it.badge_txt = None
+        it.badge_ring = it.badge = it.badge_txt = it.focus = None
         it.photo = None
         it._hover = False
 
     def _cell_click(self, cell: tk.Canvas, event) -> None:
         it = getattr(cell, "media_item", None)
         if it is not None:
+            self.canvas.focus_set()      # 键盘焦点交回主网格画布
             self.on_cell_click(event, it)
+
+    def _on_canvas_click(self, _event) -> None:
+        """点击网格空白处：把键盘焦点交给画布，方向键可直接使用。"""
+        self.canvas.focus_set()
 
     def _cell_double(self, cell: tk.Canvas) -> None:
         it = getattr(cell, "media_item", None)
         if it is not None:
-            self.preview_item(it)
+            self._open_viewer(it)
 
     def _cell_hover(self, cell: tk.Canvas, on: bool) -> None:
         it = getattr(cell, "media_item", None)
@@ -796,10 +817,12 @@ class App(LangMixin):
     def _reset_cells(self) -> None:
         """清空单元格池（重新加载/关闭时用），避免残留旧条目引用。"""
         self.grid.reset(destroy=True)
+        self._viewer_images.clear()      # 换了聊天/重新加载，旧原图缓存不再有意义
         for it in self.items:
             it.cell = None
             self._clear_item_refs(it)
         self.columns = 0
+        self.focus.clear()
         self._spacer_col = 0
         self.inner.configure(height=1)
         self.canvas.configure(scrollregion=(0, 0, 0, 0))
@@ -850,6 +873,7 @@ class App(LangMixin):
             it, 0, 0,
             selected=it.selected,
             hover=bool(getattr(it, "_hover", False)),
+            focus=self._is_focused(it),
             photo=photo,
             kind=it.kind,
             info_date=info_date,
@@ -867,13 +891,19 @@ class App(LangMixin):
                 return None
         return self.video_ph
 
+    def _is_focused(self, it: MediaItem) -> bool:
+        """该条目是否为当前键盘焦点（列表可能已换，故按对象身份判断）。"""
+        idx = self.focus.index
+        return 0 <= idx < len(self.items) and self.items[idx] is it
+
     def _paint_cell(self, it: MediaItem, fill: str, outline: str, *,
-                    badge: bool = False, band: bool = False) -> None:
-        """给卡片底统一上色并切换徽标 / 信息带（悬停 / 选中 / 常态共用）。"""
+                    badge: bool = False, band: bool = False,
+                    focus: bool = False) -> None:
+        """给卡片底统一上色并切换徽标 / 信息带 / 焦点框（悬停 / 选中 / 常态共用）。"""
         if it.cell is None:
             return
         CardRenderer(it.cell).set_card(it, fill=fill, outline=outline,
-                                       badge=badge, band=band)
+                                       badge=badge, band=band, focus=focus)
 
     def hover_item(self, it: MediaItem, on: bool) -> None:
         """鼠标进出单元格时切换底色（已选中项保持选中底色）。"""
@@ -881,7 +911,8 @@ class App(LangMixin):
             return
         it._hover = on
         edge = CARD_HOVER if on else CARD
-        self._paint_cell(it, edge, CARD_BORDER, band=on)
+        self._paint_cell(it, edge, CARD_BORDER, band=on,
+                         focus=self._is_focused(it))
 
     def set_selected(self, it: MediaItem, value: bool) -> None:
         """设置单条选中态并刷新其外观（单击 / 连选 / 全选 / 反选共用）。
@@ -895,7 +926,8 @@ class App(LangMixin):
         if it.cell is None:
             return
         self._paint_cell(it, CARD_SEL if value else CARD,
-                         ACCENT if value else CARD_BORDER, badge=value, band=value)
+                         ACCENT if value else CARD_BORDER, badge=value, band=value,
+                         focus=self._is_focused(it))
 
     def toggle_item(self, it: MediaItem) -> None:
         """单击切换该媒体的选中态并刷新计数。"""
@@ -909,6 +941,7 @@ class App(LangMixin):
         再更新"上次单击位置"供下一次 Shift 连选使用。
         """
         idx = self.items.index(it)
+        self.focus.set(idx, len(self.items))
         if event.state & 0x0001 and self.last_click is not None:
             lo, hi = sorted((self.last_click, idx))
             hi = min(hi, len(self.items) - 1)     # 兜底：锚点下标可能大于当前条数
@@ -921,7 +954,10 @@ class App(LangMixin):
         self.last_click = idx
 
     def preview_item(self, it: MediaItem) -> None:
-        """双击：**先确认**再下载该原件（避免误触直接落盘）。"""
+        """保存单条：**先确认**再下载该原件（避免误触直接落盘）。
+
+        查看器里的「保存」也复用这里，保证两种入口的确认与下载行为一致。
+        """
         out = self.e_out.get().strip() or str(DEFAULT_OUT)
         if not messagebox.askyesno(
             _app_title(), t("online.dialog.confirm_save", out=out, name=item_name(it))
@@ -930,6 +966,132 @@ class App(LangMixin):
         self.set_busy(True)
         self.worker.submit(self.worker.download_single(it, Path(out)),
                            label=t("online.task.preview"))
+
+    # ---------- 查看器 ----------
+    def _open_viewer(self, it: MediaItem) -> None:
+        """双击 / 回车：打开查看器；原图默认不下载，由用户点「加载原图」触发。"""
+        snapshot = list(self.items)
+        idx = next((i for i, x in enumerate(snapshot) if x is it), -1)
+        if idx < 0:
+            return
+        previous, self.viewer = self.viewer, None
+        if previous is not None:
+            previous.close()
+        viewer_items = [
+            ViewerItem(
+                name=item_name(x),
+                kind="video" if x.kind == "video" else "image",
+                size=x.size or 0,
+                mtime=x.date.timestamp() if x.date else 0.0,
+                source=t("viewer.source_api"),
+            )
+            for x in snapshot
+        ]
+        holder: dict[str, MediaViewer] = {}
+
+        def original(i: int) -> LoadResult:
+            return self._viewer_original(snapshot[i], holder.get("viewer"))
+
+        viewer = MediaViewer(
+            self.root, items=viewer_items, index=idx,
+            loader=lambda i: self._viewer_thumb(snapshot[i]),
+            on_save=lambda i: self.preview_item(snapshot[i]),
+            preview_loader=lambda i: self._viewer_preview(snapshot[i]),
+            original_loader=original,
+            can_load_original=lambda i: self._viewer_can_load(snapshot[i]),
+            cancel_original=self._cancel_viewer_loads,
+        )
+        holder["viewer"] = viewer
+        self.viewer = viewer
+
+    def _viewer_thumb(self, it: MediaItem) -> LoadResult:
+        """查看器首屏：优先用本次运行已加载过的原图/预览，避免重复下载。"""
+        cached = self._viewer_images.get(it.msg_id)
+        if cached is not None:
+            image, original = cached
+            note = None
+            if (not original and it.size is not None
+                    and it.size > VIEWER_MAX_BYTES):
+                note = "viewer.original_too_large"
+            return LoadResult(image=image, original=original,
+                              preview_done=not original, note_key=note)
+        if it.kind == "video":
+            return LoadResult(image=it.thumb, note_key="viewer.video_hint")
+        note = None
+        if it.size is not None and it.size > VIEWER_MAX_BYTES:
+            note = "viewer.original_too_large"
+        if it.thumb is None:
+            return LoadResult(error_key=note or "cell.no_preview")
+        return LoadResult(image=it.thumb, note_key=note)
+
+    def _viewer_preview(self, it: MediaItem) -> LoadResult:
+        """中等预览：失败时静默返回空结果，界面继续显示原缩略图。"""
+        if it.kind != "photo":
+            return LoadResult()
+        future: concurrent.futures.Future | None = None
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self.worker.fetch_preview(it), self.worker.loop)
+            self._viewer_preview_future = future
+            img = future.result(timeout=VIEWER_PREVIEW_TIMEOUT + 5)
+        except Exception:
+            return LoadResult()
+        finally:
+            if future is not None and self._viewer_preview_future is future:
+                self._viewer_preview_future = None
+        if img is None:
+            return LoadResult()
+        self._viewer_images.put(it.msg_id, img, False)
+        return LoadResult(image=img)
+
+    @staticmethod
+    def _viewer_can_load(it: MediaItem) -> bool:
+        """图片且体积未超限才提供「加载原图」（未知体积允许尝试，下载后再校验）。"""
+        return it.kind == "photo" and (
+            it.size is None or it.size <= VIEWER_MAX_BYTES)
+
+    def _viewer_original(self, it: MediaItem,
+                         viewer: MediaViewer | None = None) -> LoadResult:
+        """按需加载原图（查看器工作线程）：在后台事件循环里等 Telethon 下载完。"""
+        if it.kind != "photo":
+            return LoadResult(error_key="viewer.load_failed")
+
+        def progress(current: int, total: int | None) -> None:
+            if viewer is not None:
+                viewer.report_progress(current, total, request_id)
+
+        request_id = viewer.request_id if viewer is not None else None
+        future: concurrent.futures.Future | None = None
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self.worker.fetch_original(it, progress), self.worker.loop)
+            self._viewer_future = future
+            img = future.result()
+        except OriginalTooLargeError:
+            return LoadResult(error_key="viewer.original_too_large")
+        except OriginalTimeoutError:
+            return LoadResult(error_key="viewer.load_timeout")
+        except Exception:
+            return LoadResult(error_key="viewer.load_failed")
+        finally:
+            if future is not None and self._viewer_future is future:
+                self._viewer_future = None
+        if img is None:
+            return LoadResult(error_key="viewer.load_failed")
+        self._viewer_images.put(it.msg_id, img, True)
+        return LoadResult(image=img, original=True)
+
+    def _cancel_viewer_loads(self) -> None:
+        """取消查看器在途的原图/预览下载（关闭或切换条目时调用）。"""
+        for attr in ("_viewer_future", "_viewer_preview_future"):
+            future = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if future is None or future.done():
+                continue
+            try:
+                future.cancel()
+            except Exception:
+                pass
 
     def set_all(self, value: bool) -> None:
         """全选或清空选择（对应"全选" / "清除选择"按钮）。"""
@@ -993,6 +1155,7 @@ class App(LangMixin):
         self.grid.refresh(len(self.items), width=width,
                           height=max(self.canvas.winfo_height(), 400))
         self.columns = self.grid.columns
+        self.focus.sync(len(self.items))
 
     def _on_canvas_resize(self, event) -> None:
         self.canvas.itemconfigure(self.win, width=event.width)
@@ -1023,6 +1186,35 @@ class App(LangMixin):
         """按「单位」滚动网格：X11 的 Button-4/5 走这里，步长与 <MouseWheel> 保持一致。"""
         self.canvas.yview_scroll(units, "units")
         self._schedule_view_refresh()
+
+    # ---------- 键盘导航（GridNavMixin 的钩子）----------
+    def _grid_toggle_focused(self) -> None:
+        """空格：切换焦点条目的选中态。"""
+        idx = self.focus.index
+        if 0 <= idx < len(self.items):
+            self.toggle_item(self.items[idx])
+
+    def _grid_open_focused(self) -> None:
+        """回车：打开焦点条目的查看器（与双击同一行为）。"""
+        idx = self.focus.index
+        if 0 <= idx < len(self.items):
+            self._open_viewer(self.items[idx])
+
+    def _grid_save(self) -> None:
+        """Ctrl+S：下载已选条目；没有选中时保持安静。"""
+        if any(it.selected for it in self.items):
+            self.on_download()
+
+    def _grid_refresh(self) -> None:
+        self.relayout()
+
+    def _grid_repaint_focus(self, old: int, new: int) -> None:
+        """relayout 不会重画已在屏的同一张卡片，这里补刷焦点描边。"""
+        for idx in (old, new):
+            if 0 <= idx < len(self.items):
+                it = self.items[idx]
+                if it.cell is not None:
+                    CardRenderer(it.cell).set_focus(it, idx == self.focus.index)
 
     # ---------- 队列轮询 ----------
     def _pump(self) -> None:
@@ -1085,6 +1277,8 @@ class App(LangMixin):
         self._update_empty_hint()
         if items:
             self.set_status("online.status.loaded", n=len(items))
+            # 加载完成后把键盘焦点交给网格，方向键/空格/回车可直接使用
+            self.canvas.focus_set()
 
     def _msg_thumb(self, msg: tuple) -> None:
         """单张缩略图到位（或确认取不到）：替换格子内容并推进进度。"""
@@ -1124,6 +1318,23 @@ class App(LangMixin):
         self.pb.configure(value=100)
         self.set_status("online.status.done", ok=ok, fail=fail)
 
+    def _msg_single_done(self, msg: tuple) -> None:
+        """单条保存结果：查看器还开着时，直接在查看器内提示成功/失败。"""
+        _, _msg_id, path, err = msg
+        viewer = self.viewer
+        if viewer is None:
+            return
+        try:
+            if not viewer.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if err:
+            viewer.show_notice("viewer.save_failed", detail=err)
+        else:
+            viewer.show_notice("viewer.saved",
+                               name=Path(path).name if path else "")
+
     # ---------- 小工具 ----------
     def log(self, text: str) -> None:
         """向日志框追加一行并滚到底部（日志框常态只读）。"""
@@ -1154,6 +1365,11 @@ class App(LangMixin):
 
     def _on_close(self) -> None:
         """关闭窗口：取消后台任务、收尾 Telegram 连接与事件循环，再销毁窗口。"""
+        self._cancel_viewer_loads()
+        if self.viewer is not None:
+            self.viewer.close()
+            self.viewer = None
+        self._viewer_images.clear()
         try:
             self.worker.cancel.set()
             self.worker.prompter.provide(None)

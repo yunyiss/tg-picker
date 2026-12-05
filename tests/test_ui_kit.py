@@ -1,12 +1,14 @@
 """ui_kit 的单元测试：路径工具、「无控制台时的日志接管」与「用文件管理器打开目录」。"""
 from __future__ import annotations
 
+import io
 import logging
 import os
 import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from tgp import ui_kit
 
@@ -25,6 +27,17 @@ def _clean_log_handlers():
     _close_log_handlers()
     yield
     _close_log_handlers()
+
+
+def test_oriented_applies_exif_rotation() -> None:
+    """带 Orientation=6 的照片应被转正（宽高互换）。"""
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 2), "red").save(buf, "JPEG", exif=exif)
+    with Image.open(io.BytesIO(buf.getvalue())) as im:
+        out = ui_kit.oriented(im)
+    assert out.size == (2, 4)
 
 
 def test_child_env_strips_bundled_library_paths(monkeypatch):

@@ -20,6 +20,7 @@ from typing import Any
 from tgp.i18n import t
 from tgp.ui.style import (
     ACCENT,
+    ACCENT_HOVER,
     BG,
     CARD,
     CARD_BORDER,
@@ -48,7 +49,7 @@ from tgp.ui_kit import (
 
 # 一张卡片包含的 Canvas 图元键（创建顺序即绘制层级）
 CARD_ITEMS = (
-    "card", "mat", "img", "img_txt", "tag", "tag_txt",
+    "card", "focus", "mat", "img", "img_txt", "tag", "tag_txt",
     "band", "info", "info_size", "check", "badge_ring", "badge", "badge_txt",
 )
 
@@ -95,6 +96,10 @@ class CardRenderer:
         c = self.canvas
         _set(handle, "card", c.create_polygon(
             0, 0, 0, 0, fill=CARD, outline=CARD_BORDER, width=1, smooth=False))
+        # 键盘焦点描边：卡片内侧一圈虚线框，与选中态互不覆盖
+        _set(handle, "focus", c.create_polygon(
+            0, 0, 0, 0, fill="", outline=ACCENT_HOVER, width=2,
+            dash=(4, 3), state="hidden", smooth=False))
         # 图片内衬：比缩略图略大的圆角深色块，letterbox 时也能形成干净的取景框
         _set(handle, "mat", c.create_polygon(
             0, 0, 0, 0, fill=MAT, outline="", smooth=False))
@@ -167,8 +172,8 @@ class CardRenderer:
 
     # ---------- 状态 ----------
     def set_card(self, handle: Any, *, fill: str, outline: str,
-                 badge: bool, band: bool = False) -> None:
-        """只改卡片底色/描边、勾选框与信息带（悬停、选中切换用）。
+                 badge: bool, band: bool = False, focus: bool = False) -> None:
+        """只改卡片底色/描边、勾选框、信息带与焦点框（悬停、选中切换用）。
 
         ``band`` 为真时浮出底部信息带并把信息文字提亮；这只是一次
         ``itemconfigure``，不重新查缩略图缓存，因此悬停不会把已显示的图片盖掉。
@@ -177,6 +182,8 @@ class CardRenderer:
             c = self.canvas
             c.itemconfigure(_get(handle, "card"), fill=fill, outline=outline,
                             width=2 if badge else 1)
+            c.itemconfigure(_get(handle, "focus"),
+                            state="normal" if focus else "hidden")
             state = "normal" if badge else "hidden"
             for key in ("badge_ring", "badge", "badge_txt"):
                 c.itemconfigure(_get(handle, key), state=state)
@@ -191,9 +198,13 @@ class CardRenderer:
         except (tk.TclError, AttributeError):
             self.rebuild(handle)
 
+    def set_focus(self, handle: Any, focused: bool) -> None:
+        """只切换键盘焦点描边（屏内移动时不必整卡重绘）。"""
+        self.configure(handle, "focus", state="normal" if focused else "hidden")
+
     def apply(self, handle: Any, x: int, y: int, *, selected: bool = False,
-              hover: bool = False, photo: Any = None, kind: str = "image",
-              info_date: str = "", info_size: str = "",
+              hover: bool = False, focus: bool = False, photo: Any = None,
+              kind: str = "image", info_date: str = "", info_size: str = "",
               placeholder_text: str | None = None) -> None:
         """把卡片完整画到 ``(x, y)``（卡片左上角）。
 
@@ -203,17 +214,17 @@ class CardRenderer:
         - ``info_date`` / ``info_size`` 左右分列在卡片底部。
         """
         try:
-            self._draw(handle, x, y, selected, hover, photo, kind,
+            self._draw(handle, x, y, selected, hover, focus, photo, kind,
                        info_date, info_size, placeholder_text)
         except tk.TclError:
             self.rebuild(handle)
-            self._draw(handle, x, y, selected, hover, photo, kind,
+            self._draw(handle, x, y, selected, hover, focus, photo, kind,
                        info_date, info_size, placeholder_text)
 
     # ---------- 内部绘制 ----------
     def _draw(self, handle: Any, x: int, y: int, selected: bool, hover: bool,
-              photo: Any, kind: str, info_date: str, info_size: str,
-              placeholder_text: str | None) -> None:
+              focus: bool, photo: Any, kind: str, info_date: str,
+              info_size: str, placeholder_text: str | None) -> None:
         c = self.canvas
         w, h = self.width, self.height
 
@@ -224,6 +235,12 @@ class CardRenderer:
         # 内缩 1px：描边不会被卡片边缘裁掉
         c.coords(_get(handle, "card"),
                  *rounded_pts(x + 1, y + 1, x + w - 1, y + h - 1, CORNER))
+        # 焦点描边再内缩一层，保证在 API 模式的 0,0 单元格里也不会被裁掉
+        c.coords(_get(handle, "focus"),
+                 *rounded_pts(x + 3, y + 3, x + w - 3, y + h - 3,
+                              max(2, CORNER - 2)))
+        c.itemconfigure(_get(handle, "focus"),
+                        state="normal" if focus else "hidden")
 
         # 图片取景框：深色圆角内衬 + 居中缩略图（letterbox 也有干净的边框）
         box_x = x + (w - IMG_BOX) // 2

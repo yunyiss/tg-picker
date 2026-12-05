@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import io
 import logging
 import os
 import queue
@@ -25,6 +26,7 @@ import time
 import tkinter as tk
 import traceback
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -49,6 +51,8 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
+from tgp.ui.grid_focus import GridFocus, GridNavMixin
+from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
@@ -64,6 +68,13 @@ from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
     FIELD,
     PANEL,
     SUB,
+)
+from tgp.ui.viewer import (
+    MAX_VIEW_BYTES,
+    MAX_VIEW_PIXELS,
+    LoadResult,
+    MediaViewer,
+    ViewerItem,
 )
 from tgp.ui.virtual_grid import VirtualThumbGrid
 from tgp.ui.widgets import EmptyState, PillButton
@@ -165,7 +176,7 @@ assert 8 + IMG_BOX + 6 + 17 + 6 <= CARD_H, "CARD_H 容不下图片与信息行"
 # ---------------------------------------------------------------------------
 # GUI —— Canvas 虚拟化网格
 # ---------------------------------------------------------------------------
-class CacheApp(LangMixin):
+class CacheApp(LangMixin, GridNavMixin):
     """缓存挑选器主窗口（Canvas 图元虚拟化网格）。
 
     语言切换的通用机制继承自 :class:`ui_lang.LangMixin`，本类只补差异部分。
@@ -215,6 +226,7 @@ class CacheApp(LangMixin):
         self.renderer: CardRenderer | None = None
         self.grid: VirtualThumbGrid | None = None
         self.hover_slot: int | None = None
+        self.focus = GridFocus()          # 键盘焦点（-1 = 尚未进入键盘导航）
         self._last_scrollregion: tuple | None = None
 
         # 忽略程序自身触发的滚动回调，避免递归刷新
@@ -223,6 +235,9 @@ class CacheApp(LangMixin):
         self._search_job = None
         self._pump_job = None
         self._exporting = False       # 单条导出的重入保护
+        self._export_report = None    # 单条导出完成后的回调（查看器内反馈用）
+        self.viewer: MediaViewer | None = None   # 当前打开的查看器（同一时刻只留一个）
+        self._viewer_images = ImageCache()       # 关闭查看器后仍保留最近几张原图
 
         # i18n：先定语言再建界面（首次绘制即用正确语言）；登记表先建、回调后注册。
         i18n.init()
@@ -659,6 +674,7 @@ class CacheApp(LangMixin):
             action=t("cache.empty_action"), command=self.on_load)
         self._empty_shown = False
         self._update_empty_hint()
+        self.bind_grid_keys()
 
     def _show_progress(self, value: float | None = None) -> None:
         """显示进度条（并可选设值）。"""
@@ -812,6 +828,11 @@ class CacheApp(LangMixin):
             except cs.PasscodeRequiredError as exc:
                 # 只传语言键，由主线程渲染，避免工作线程在切换语言瞬间取到半新状态
                 self.ui_q.put(("load_error", "cache.dialog.need_passcode_title", str(exc)))
+            except cs.WrongPasscodeError as exc:
+                self.ui_q.put(("load_error", "cache.dialog.wrong_passcode_title", str(exc)))
+            except cs.UnsupportedPasscodeError as exc:
+                self.ui_q.put(("load_error", "cache.dialog.unsupported_passcode_title",
+                               str(exc)))
             except cs.CacheError as exc:
                 self.ui_q.put(("load_error", "cache.dialog.load_failed_title", str(exc)))
             except Exception as exc:  # pragma: no cover
@@ -855,6 +876,7 @@ class CacheApp(LangMixin):
         # 反了会留下悬空引用，之后 itemconfigure 会持续报 image doesn't exist。
         self.grid.clear()  # type: ignore[union-attr]
         self.thumb_mem.clear()
+        self._viewer_images.clear()
         self.thumb_pending.clear()
         self.thumb_failed.clear()
         self.thumbs_ready = 0
@@ -866,6 +888,7 @@ class CacheApp(LangMixin):
         self.all_items = []
         self.items = []
         self.selected.clear()
+        self._viewer_images.clear()      # 重新扫描后旧原图缓存不再有意义
         self.thumb_mem.clear()
         self.thumb_pending.clear()
         self.thumb_failed.clear()
@@ -873,6 +896,7 @@ class CacheApp(LangMixin):
         self.grid.clear()                # type: ignore[union-attr]
         self.thumbs_ready = 0
         self.hover_slot = None
+        self.focus.clear()
         self.last_click = None            # 列表已被清空：旧下标不再有效
         self._last_scrollregion = None
         self.canvas.configure(scrollregion=(0, 0, 0, 0))
@@ -889,6 +913,7 @@ class CacheApp(LangMixin):
         self.thumb_failed.clear()
         self._clear_photo_queue()        # 列表已换，在途结果按下标回传不再有效
         self.hover_slot = None
+        self.focus.clear()
         self._last_scrollregion = None
         self.canvas.yview_moveto(0)
         self.refresh_view()
@@ -965,6 +990,7 @@ class CacheApp(LangMixin):
         GAP 间隙，滚动时露出内容区底色形成分格。
         """
         self._update_empty_hint()
+        self.focus.sync(len(self.items))
         if not self.items:
             self.grid.clear()  # type: ignore[union-attr]
             return
@@ -1022,6 +1048,7 @@ class CacheApp(LangMixin):
             cell, x, y,
             selected=is_sel,
             hover=is_hover,
+            focus=(idx == self.focus.index),
             photo=self._thumb_for(idx, it),
             kind=it.kind,
             info_date=info_date,
@@ -1084,7 +1111,7 @@ class CacheApp(LangMixin):
                 if tp is not None and tp.exists():
                     with Image.open(tp) as im:
                         im.load()
-                        img = im.convert("RGB")
+                        img = ui_kit.oriented(im).convert("RGB")
                 elif reader is not None:
                     if kind == "image":
                         data = reader.decrypt(cache_path)
@@ -1193,12 +1220,17 @@ class CacheApp(LangMixin):
             fill, outline = CARD, CARD_BORDER
         self.renderer.set_card(  # type: ignore[union-attr]
             cell, fill=fill, outline=outline, badge=is_sel,
-            band=is_sel or is_hover)
+            band=is_sel or is_hover, focus=(idx == self.focus.index))
 
     def _on_click(self, event) -> None:
+        # 点击网格即把键盘焦点交给画布：方向键/空格随后可直接使用
+        self.canvas.focus_set()
         idx = self._slot_at(event.x, event.y)
         if idx is None:
+            self.focus.clear()
+            self.refresh_view()
             return
+        self.focus.set(idx, len(self.items))
         it = self.items[idx]
         rel = str(it.entry.rel)
         shift = bool(event.state & 0x0001)
@@ -1225,7 +1257,137 @@ class CacheApp(LangMixin):
         idx = self._slot_at(event.x, event.y)
         if idx is None:
             return
-        self.export_item(self.items[idx])
+        self._open_viewer(idx)
+
+    def _open_viewer(self, idx: int) -> None:
+        """双击打开查看器：先看大图确认，再在查看器里保存。
+
+        ``items`` 取当前筛选结果的**快照**：查看器打开期间主网格若因筛选/重扫
+        变化，也不会让查看器里的下标指向另一条媒体。
+        """
+        if not 0 <= idx < len(self.items):
+            return
+        # 同一时刻只保留一个查看器（重复双击不会叠窗）
+        previous, self.viewer = self.viewer, None
+        if previous is not None:
+            previous.close()
+        snapshot = list(self.items)
+        viewer_items = [
+            ViewerItem(name=it.name, kind=it.kind, size=it.size,
+                       mtime=it.mtime, source=t("viewer.source_cache"))
+            for it in snapshot
+        ]
+        holder: dict[str, MediaViewer] = {}
+
+        def on_save(i: int) -> None:
+            target = holder.get("viewer")
+            self.export_item(
+                snapshot[i],
+                on_done=lambda ok, detail: self._notify_viewer_save(
+                    target, ok, detail))
+
+        viewer = MediaViewer(
+            self.root, items=viewer_items, index=idx,
+            loader=lambda i: self._viewer_load(snapshot[i]),
+            on_save=on_save,
+        )
+        holder["viewer"] = viewer
+        self.viewer = viewer
+
+    @staticmethod
+    def _notify_viewer_save(viewer: MediaViewer | None, ok: bool,
+                            detail: str) -> None:
+        """把单条导出的结果送回查看器（窗口可能已经关闭，需静默忽略）。"""
+        if viewer is None:
+            return
+        try:
+            if not viewer.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if ok:
+            viewer.show_notice("viewer.saved",
+                               name=Path(detail).name if detail else "")
+        else:
+            viewer.show_notice("viewer.save_failed", detail=detail)
+
+    def _viewer_load(self, it: MediaItem) -> LoadResult:
+        """查看器取图（工作线程）：优先内存缓存，再磁盘缩略图，最后解密原图。"""
+        thumb = self._viewer_thumb(it)
+        if it.kind == "video":
+            # 视频不做内联解码：封面 + 提示，需要时由用户保存后外部播放
+            return LoadResult(image=thumb, note_key="viewer.video_hint")
+        cached = self._viewer_images.get(it.entry.rel)
+        if cached is not None:
+            return LoadResult(image=cached[0], original=True)
+        reader = self.reader
+        if reader is None:
+            return self._viewer_fallback(thumb, "viewer.load_failed")
+        try:
+            data = reader.decrypt(it.entry.cache_path)
+        except Exception as exc:
+            _log.warning("查看器解密失败：%s（%s）", it.entry.rel, exc)
+            return self._viewer_fallback(thumb, "viewer.load_failed")
+        if len(data) > MAX_VIEW_BYTES:
+            return self._viewer_fallback(thumb, "viewer.original_too_large")
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                if im.width * im.height > MAX_VIEW_PIXELS:
+                    return self._viewer_fallback(thumb, "viewer.original_too_large")
+                im.load()
+                img = ui_kit.oriented(im).convert("RGB")
+                self._viewer_images.put(it.entry.rel, img, True)
+                return LoadResult(image=img, original=True)
+        except Exception as exc:
+            _log.warning("查看器解码失败：%s（%s）", it.entry.rel, exc)
+            return self._viewer_fallback(thumb, "viewer.load_failed")
+
+    @staticmethod
+    def _viewer_thumb(it: MediaItem) -> Image.Image | None:
+        """读取已生成的磁盘缩略图（不存在或损坏时返回 None）。"""
+        if not it.entry.thumb_key:
+            return None
+        tp = cs.entry_thumb_path(THUMB_DIR, it.entry.thumb_key)
+        try:
+            with Image.open(tp) as im:
+                im.load()
+                return ui_kit.oriented(im).convert("RGB")
+        except Exception:
+            return None
+
+    @staticmethod
+    def _viewer_fallback(thumb: Image.Image | None, key: str) -> LoadResult:
+        """取不到原图时的回退：有缩略图就叠提示，没有就显示错误文案。"""
+        if thumb is not None:
+            return LoadResult(image=thumb, note_key=key)
+        return LoadResult(error_key=key)
+
+    # ---------- 键盘导航（GridNavMixin 的钩子）----------
+    def _grid_toggle_focused(self) -> None:
+        """空格：切换焦点条目的选中态（与单击同一套规则）。"""
+        idx = self.focus.index
+        if not 0 <= idx < len(self.items):
+            return
+        rel = str(self.items[idx].entry.rel)
+        if rel in self.selected:
+            self.selected.discard(rel)
+        else:
+            self.selected.add(rel)
+        self.last_click = idx
+        self.update_count()
+        self.refresh_view()
+
+    def _grid_open_focused(self) -> None:
+        """回车：打开焦点条目的查看器。"""
+        self._open_viewer(self.focus.index)
+
+    def _grid_save(self) -> None:
+        """Ctrl+S：保存已选条目；没有选中时保持安静（主按钮此时也是禁用的）。"""
+        if self.selected:
+            self.on_save()
+
+    def _grid_refresh(self) -> None:
+        self.refresh_view()
 
     def _on_motion(self, event) -> None:
         idx = self._slot_at(event.x, event.y)
@@ -1256,14 +1418,17 @@ class CacheApp(LangMixin):
             self._paint_card(prev)
         self.set_status("cache.status.default", n=self.thumbs_ready)
 
-    def export_item(self, it: MediaItem) -> None:
-        """双击：询问确认后把这一条**导出**到「保存到」目录。
+    def export_item(self, it: MediaItem, *,
+                    on_done: Callable[[bool, str], None] | None = None) -> None:
+        """询问确认后把这一条**导出**到「保存到」目录。
 
         刻意不调用系统默认程序打开文件：实测某些机器的 shell 环境会让
         ShellExecute 崩溃或长时间卡住（见 CHANGELOG）。导出完成后只在状态栏
         给出完整路径，自行到该目录查看即可。
 
         同一时刻只允许一个导出在跑（连点会造成重复解密与并发写盘）。
+        ``on_done(ok, detail)`` 可选：导出结束（成功或失败）后回调，
+        供查看器在自己的窗口里显示保存结果。
         """
         if self._exporting:
             return
@@ -1276,6 +1441,7 @@ class CacheApp(LangMixin):
         ):
             return
         self._exporting = True
+        self._export_report = on_done
         tdata = Path(self.e_tdata.get().strip())
         passcode = self.e_pass.get()
         self.set_status("cache.status.exporting", name=it.name)
@@ -1486,8 +1652,11 @@ class CacheApp(LangMixin):
         self.all_items = [MediaItem(entry=e) for e in entries]
         self.reader = cs.get_reader(tdata, passcode)
         self.apply_filter_sort()
+        self.focus.clear()           # 新列表的旧下标没有意义
         self.refresh_view()
         self.update_count()          # 同步顶栏概览与计数
+        # 读取完成后把键盘焦点交给网格：方向键/空格/回车无需先点一下
+        self.canvas.focus_set()
         reused = stats["reused"]
         self.set_status(
             "cache.status.load_done",
@@ -1513,11 +1682,17 @@ class CacheApp(LangMixin):
     def _msg_export(self, msg: tuple) -> None:
         """单条导出结果：成功只在状态栏给出完整路径，失败弹错误框。"""
         _, path, err = msg
+        report, self._export_report = self._export_report, None
         if err:
             messagebox.showerror(_app_title(), t("cache.dialog.export_failed", err=err))
             self.set_status("cache.status.export_failed")
         else:
             self.set_status("cache.status.export_done", path=path)
+        if report is not None:
+            try:
+                report(not bool(err), str(path) if path else (err or ""))
+            except Exception:
+                pass
 
     def _msg_save_progress(self, msg: tuple) -> None:
         """保存进度：更新进度条与状态栏（状态栏显示当前文件名）。"""
@@ -1566,6 +1741,9 @@ class CacheApp(LangMixin):
     def _on_close(self) -> None:
         """关闭窗口：停掉后台任务与所有 after 定时任务，避免销毁后回调报错。"""
         self.cancel.set()
+        if self.viewer is not None:
+            self.viewer.close()
+            self.viewer = None
         self._disable_lang_support()
         for job in (self._pump_job, self._refresh_job, self._search_job):
             if job is not None:
