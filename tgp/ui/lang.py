@@ -23,8 +23,24 @@ from tkinter import ttk
 from typing import Any
 
 from tgp import i18n
+from tgp.core.filters import FilterError
 from tgp.i18n import t
 from tgp.ui.widgets import PillButton
+
+# 筛选解析失败的原因码 → 文案键（两个 GUI 共用）。
+FILTER_REASON_KEYS = {
+    "syntax": "filter.err.syntax",
+    "field": "filter.err.field",
+    "size": "filter.err.size",
+    "date": "filter.err.date",
+    "kind": "filter.err.kind",
+}
+
+
+def filter_error_text(exc: FilterError) -> str:
+    """把筛选解析异常翻译成当前语言的用户提示。"""
+    reason = t(FILTER_REASON_KEYS.get(exc.code, "filter.err.syntax"))
+    return t("filter.invalid", clause=exc.clause or "-", reason=reason)
 
 
 class LangMixin:

@@ -38,6 +38,8 @@ from PIL import Image, ImageFile
 
 from tgp import paths
 from tgp.core import tdata_passcode
+from tgp.core.dedupe import DedupeIndex
+from tgp.core.naming import render_name
 from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui_kit import LOG_NAME, THUMB, oriented, unique_path
@@ -796,6 +798,20 @@ def default_cache_name(ent: CacheEntry) -> str:
     return f"tg_{when:%Y%m%d_%H%M%S}_{short}{ent.ext or '.bin'}"
 
 
+def output_name(it: MediaItem, template: str = "") -> str:
+    """按命名模板生成落盘文件名；模板为空时返回默认名（旧行为）。"""
+    if not (template or "").strip():
+        return it.name
+    ext = it.entry.ext or Path(it.name).suffix or ".bin"
+    short = (it.entry.thumb_key
+             or hashlib.md5(it.entry.rel.encode()).hexdigest())[:8]
+    return render_name(
+        template, stem=Path(it.name).stem,
+        when=datetime.fromtimestamp(it.mtime), msg_id=short,
+        kind=it.kind, size=it.size, ext=ext,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 挑选项与保存（领域逻辑，从 GUI 模块 cache_picker 收敛到此，便于自检与复用）
 # ---------------------------------------------------------------------------
@@ -830,14 +846,72 @@ class MediaItem:
         return self.entry.mtime
 
 
+def _finish_export(path: Path, *, item_id: object, item_size: int,
+                   name: str, dedupe: DedupeIndex | None,
+                   skip_known: bool) -> tuple[str, int | None, str | None]:
+    """哈希刚写出的文件并登记；命中已保存摘要时删除副本。
+
+    返回 ``(status, size, digest)``，``status`` 为 ``ok`` 或 ``skipped``。
+    """
+    size: int | None = None
+    digest: str | None = None
+    try:
+        size = path.stat().st_size
+        digest = SaveReport.sha256_file(path)
+    except OSError:
+        pass
+    if dedupe is not None and skip_known and dedupe.digest_known(digest):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        dedupe.record("cache", item_id, item_size, digest, name)
+        return "skipped", size, digest
+    if dedupe is not None:
+        dedupe.record("cache", item_id, item_size, digest, name)
+    return "ok", size, digest
+
+
+def _already_saved(dedupe: DedupeIndex | None, skip_known: bool,
+                   item_id: object, item_size: int) -> bool:
+    """是否应直接跳过（已记录身份且用户选择跳过）。"""
+    return bool(dedupe is not None and skip_known
+                and dedupe.is_known("cache", item_id, item_size))
+
+
+def _cancel_requested(event) -> bool:
+    return event is not None and event.is_set()
+
+
+def _mark_cancelled(items, start: int, report: SaveReport | None,
+                    name_template: str) -> None:
+    if report is None:
+        return
+    for rest in items[start:]:
+        report.add(str(rest.entry.rel), output_name(rest, name_template), "cancelled")
+
+
+def _record_skipped(report: SaveReport | None, rel: object, name: str,
+                    progress_cb, index: int, total: int,
+                    digest: str | None = None) -> None:
+    if report is not None:
+        report.add(str(rel), name, "skipped", sha256=digest)
+    if progress_cb is not None:
+        progress_cb(index, total, name)
+
+
 def save_items(items, out_dir: Path, tdata: Path, passcode: str,
                by_date: bool = False, progress_cb=None,
                cancel_event=None, reader: CacheReader | None = None,
-               report: SaveReport | None = None):
+               report: SaveReport | None = None,
+               name_template: str = "",
+               dedupe: DedupeIndex | None = None,
+               skip_known: bool = False):
     """解密选中项并写出到 out_dir。返回 (成功, 失败)。
 
     ``report`` 非空时逐条记录成功/失败；取消后尚未开始的项目记为 cancelled，
-    已完成的项目不回滚。
+    已完成的项目不回滚。``name_template`` 非空时按模板命名（见 ``output_name``）。
+    ``dedupe`` 非空时登记保存结果；``skip_known=True`` 时跳过已记录的身份/摘要。
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -846,25 +920,29 @@ def save_items(items, out_dir: Path, tdata: Path, passcode: str,
     ok = fail = 0
     total = len(items)
     for i, it in enumerate(items, 1):
-        if cancel_event is not None and cancel_event.is_set():
-            if report is not None:
-                for rest in items[i - 1:]:
-                    report.add(str(rest.entry.rel), rest.name, "cancelled")
+        name = output_name(it, name_template)
+        if _cancel_requested(cancel_event):
+            _mark_cancelled(items, i - 1, report, name_template)
             break
+        if _already_saved(dedupe, skip_known, it.entry.rel, it.size):
+            _record_skipped(report, it.entry.rel, name, progress_cb, i, total)
+            continue
         started = time.monotonic()
         try:
             path = export_one(it, out_dir, tdata, passcode,
-                              by_date=by_date, reader=reader)
+                              by_date=by_date, reader=reader,
+                              name_template=name_template)
+            status, size, digest = _finish_export(
+                path, item_id=it.entry.rel, item_size=it.size, name=name,
+                dedupe=dedupe, skip_known=skip_known)
+            if status == "skipped":
+                _record_skipped(report, it.entry.rel, name, progress_cb,
+                                i, total, digest)
+                continue
             ok += 1
             if report is not None:
-                size = digest = None
-                try:
-                    size = path.stat().st_size
-                    digest = SaveReport.sha256_file(path)
-                except OSError:
-                    pass
                 report.add(
-                    str(it.entry.rel), it.name, "ok",
+                    str(it.entry.rel), name, "ok",
                     output_path=str(path), size=size, sha256=digest,
                     elapsed_ms=int((time.monotonic() - started) * 1000),
                 )
@@ -872,20 +950,23 @@ def save_items(items, out_dir: Path, tdata: Path, passcode: str,
             fail += 1
             # 逐条留痕：状态栏只有汇总数字，这里记下"是哪条、为什么失败"
             _log.warning("保存失败：%s：%s: %s",
-                         it.name, exc.__class__.__name__, exc)
+                         name, exc.__class__.__name__, exc)
             if report is not None:
                 report.add(
-                    str(it.entry.rel), it.name, "failed",
+                    str(it.entry.rel), name, "failed",
                     error=f"{exc.__class__.__name__}: {exc}",
                     elapsed_ms=int((time.monotonic() - started) * 1000),
                 )
         if progress_cb is not None:
-            progress_cb(i, total, it.name)
+            progress_cb(i, total, name)
+    if dedupe is not None:
+        dedupe.save()
     return ok, fail
 
 
 def export_one(it: MediaItem, out_dir: Path, tdata: Path, passcode: str,
-               by_date: bool = False, reader: CacheReader | None = None) -> Path:
+               by_date: bool = False, reader: CacheReader | None = None,
+               name_template: str = "") -> Path:
     """把一条缓存媒体解密并导出到 ``out_dir``，返回落盘路径。
 
     重名时走 :func:`unique_path` 追加序号，绝不覆盖已有文件；落盘后把时间戳
@@ -900,7 +981,7 @@ def export_one(it: MediaItem, out_dir: Path, tdata: Path, passcode: str,
     if reader is None:
         reader = get_reader(tdata, passcode)
     with _EXPORT_LOCK:
-        dest = unique_path(target_dir / it.name)
+        dest = unique_path(target_dir / output_name(it, name_template))
         # 先写同目录临时文件，成功后原子改名：中途失败/取消时不会在输出目录
         # 留下"看着正常、其实是半截"的坏文件（与 API 模式同一套做法）。
         tmp = unique_path(dest.with_name(dest.name + ".part"))

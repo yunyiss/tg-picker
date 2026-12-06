@@ -24,6 +24,8 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import ImageTk
 
 from tgp import app_paths, i18n, ui_kit
+from tgp.core.dedupe import DedupeIndex
+from tgp.core.filters import FilterError, parse_filter
 from tgp.core.online_core import (
     VIEWER_MAX_BYTES,
     VIEWER_PREVIEW_TIMEOUT,
@@ -33,6 +35,7 @@ from tgp.core.online_core import (
     OriginalTooLargeError,
     Prompter,
     Worker,
+    ext_for,
     harden_session_file,
     item_name,
     load_config,
@@ -49,7 +52,7 @@ from tgp.ui.card_renderer import CardRenderer, info_parts
 from tgp.ui.dpi import scale, shared_font
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
-from tgp.ui.lang import LangMixin
+from tgp.ui.lang import LangMixin, filter_error_text
 from tgp.ui.report_window import ReportWindow
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (
@@ -119,7 +122,9 @@ class App(LangMixin, GridNavMixin):
         self.ui_q: queue.Queue = queue.Queue()
         self.worker = Worker(self.ui_q)
         self.items: list[MediaItem] = []
+        self.all_items: list[MediaItem] = []
         self.by_id: dict[int, MediaItem] = {}
+        self._query = None            # 已解析的筛选表达式（None=不过滤）
         self.logged_in = False
         self.busy = False
         self.next_offset = 0
@@ -294,6 +299,19 @@ class App(LangMixin, GridNavMixin):
         self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
                           justify="left"),
                 "online.login.proxy_hint").pack(anchor="w")
+        self._T(ttk.Label(self.more_frame, style="Sub.TLabel"),
+                "cache.naming.label").pack(anchor="w", pady=(8, 0))
+        self.e_name_tpl = ttk.Entry(self.more_frame, width=26)
+        self.e_name_tpl.pack(fill="x", pady=(4, 2))
+        self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
+                          justify="left"),
+                "cache.naming.hint").pack(anchor="w")
+        self.v_dedupe = tk.BooleanVar(value=True)
+        self.cb_dedupe = self._T(
+            ttk.Checkbutton(self.more_frame, variable=self.v_dedupe,
+                            style="TCheckbutton"),
+            "dedupe.label")
+        self.cb_dedupe.pack(anchor="w", pady=(6, 0))
         self._sync_more_button()
 
         # 验证码/密码输入行（默认隐藏，收到后台请求时显示）
@@ -439,6 +457,21 @@ class App(LangMixin, GridNavMixin):
                 "online.grid_hint").pack(side="right")
         self.l_overview = ttk.Label(row, text="", style="Status.TLabel", anchor="e")
         self.l_overview.pack(side="right", padx=(12, 12))
+
+        # 筛选表达式：只作用于**已加载**的条目，不触发重新扫描
+        frow = ttk.Frame(parent, style="Panel.TFrame")
+        frow.pack(fill="x", pady=(4, 0))
+        self._T(ttk.Label(frow, style="Sub.TLabel"),
+                "filter.label").pack(side="left")
+        self.e_filter = ttk.Entry(frow)
+        self.e_filter.pack(side="left", fill="x", expand=True, padx=(8, 8))
+        self.e_filter.bind("<Return>", lambda e: self.on_filter_apply())
+        self._T(PillButton(frow, variant="ghost", font_size=9, padx=10, pady=5,
+                           command=self.on_filter_apply),
+                "filter.apply").pack(side="right")
+        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=600,
+                          justify="left"),
+                "filter.hint").pack(anchor="w", pady=(2, 0))
 
     def _toggle_log(self) -> None:
         """展开 / 收起日志抽屉。"""
@@ -610,6 +643,18 @@ class App(LangMixin, GridNavMixin):
         proxy = resolve_proxy_text()
         if proxy:
             self.e_proxy.insert(0, proxy)
+        tpl = cfg.get("name_template")
+        if isinstance(tpl, str) and tpl:
+            self.e_name_tpl.insert(0, tpl)
+        saved_filter = cfg.get("filter")
+        if isinstance(saved_filter, str) and saved_filter.strip():
+            self.e_filter.insert(0, saved_filter)
+            try:
+                self._query = parse_filter(saved_filter)
+            except FilterError:
+                self._query = None
+        if cfg.get("dedupe") is not None:
+            self.v_dedupe.set(bool(cfg["dedupe"]))
 
     def on_login(self) -> None:
         """校验凭据格式后提交登录任务（首次会走验证码流程）。"""
@@ -653,10 +698,11 @@ class App(LangMixin, GridNavMixin):
         """清空当前结果并从头加载一批媒体。"""
         if self.busy:
             return
+        self._reset_cells()
         self.items.clear()
+        self.all_items.clear()
         self.by_id.clear()
         self.last_click = None            # 旧下标失效，避免 Shift 连选越界
-        self._reset_cells()
         self.next_offset = 0
         self.b_more.configure(state="disabled")
         self.update_count()
@@ -666,10 +712,43 @@ class App(LangMixin, GridNavMixin):
         """继续加载更早的媒体（沿用当前筛选条件与分页游标）。"""
         if self.busy:
             return
-        if not self.items:
+        if not self.all_items:
             self._do_load(more=False)
             return
         self._do_load(more=True)
+
+    def on_filter_apply(self) -> None:
+        """解析并应用筛选表达式；非法表达式提示原因且保持原条件。"""
+        if self.busy:
+            return
+        text = self.e_filter.get().strip()
+        try:
+            query = parse_filter(text)
+        except FilterError as exc:
+            messagebox.showwarning(_app_title(), filter_error_text(exc))
+            return
+        self._query = query
+        save_config({"filter": text})
+        self._reset_cells()
+        self._rebuild_items()
+        self.columns = 0
+        self.relayout()
+        self.update_count()
+        self._update_overview()
+        self._update_empty_hint()
+        self.canvas.yview_moveto(0)
+
+    def _rebuild_items(self) -> None:
+        """按当前筛选条件从全部已加载条目重建可见列表。"""
+        if self._query is None:
+            self.items = list(self.all_items)
+            return
+        self.items = [
+            it for it in self.all_items
+            if self._query.matches(
+                size=it.size, when=it.date, kind=it.kind,
+                ext=ext_for(it), name=item_name(it))
+        ]
 
     def _do_load(self, more: bool) -> None:
         """收集筛选条件并提交加载任务；``more=True`` 时从上次游标继续。"""
@@ -700,10 +779,11 @@ class App(LangMixin, GridNavMixin):
         )
 
     def on_download(self) -> None:
-        """下载全部已选中的媒体到输出目录。"""
+        """下载全部已选中的媒体到输出目录（选中项不受当前筛选影响）。"""
         if self.busy:
             return
-        sel = [it for it in self.items if it.selected]
+        pool = self.all_items or self.items
+        sel = [it for it in pool if it.selected]
         if not sel:
             messagebox.showinfo(_app_title(), t("online.dialog.nothing_selected"))
             return
@@ -714,9 +794,23 @@ class App(LangMixin, GridNavMixin):
         if self.busy or not items:
             return
         out = self.e_out.get().strip() or str(DEFAULT_OUT)
+        name_template = self.e_name_tpl.get().strip()
+        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
+        skip_known = False
+        if dedupe is not None:
+            known = sum(1 for it in items
+                        if dedupe.is_known("api", it.msg_id, it.size))
+            if known:
+                skip_known = messagebox.askyesno(
+                    _app_title(), t("dedupe.confirm", n=known, total=len(items)))
+        save_config({"name_template": name_template,
+                     "dedupe": bool(self.v_dedupe.get())})
         self.set_busy(True)
-        self.worker.submit(self.worker.download_items(items, Path(out)),
-                           label=t("online.task.download"))
+        self.worker.submit(
+            self.worker.download_items(
+                items, Path(out), name_template=name_template,
+                dedupe=dedupe, skip_known=skip_known),
+            label=t("online.task.download"))
 
     def on_cancel(self) -> None:
         """请求取消当前任务。若正卡在等待验证码/密码，同时唤醒后台协程。"""
@@ -840,7 +934,7 @@ class App(LangMixin, GridNavMixin):
         self._thumb_pending_ids.clear()
         self._thumb_total = 0
         self._thumb_done = 0
-        for it in self.items:
+        for it in list(self.all_items) + list(self.items):
             it.cell = None
             self._clear_item_refs(it)
         self.columns = 0
@@ -983,13 +1077,20 @@ class App(LangMixin, GridNavMixin):
         if self.busy:
             return
         out = self.e_out.get().strip() or str(DEFAULT_OUT)
+        name_template = self.e_name_tpl.get().strip()
+        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
+        save_config({"name_template": name_template,
+                     "dedupe": bool(self.v_dedupe.get())})
         if not messagebox.askyesno(
-            _app_title(), t("online.dialog.confirm_save", out=out, name=item_name(it))
+            _app_title(), t("online.dialog.confirm_save", out=out,
+                            name=item_name(it, name_template))
         ):
             return
         self.set_busy(True)
-        self.worker.submit(self.worker.download_single(it, Path(out)),
-                           label=t("online.task.preview"))
+        self.worker.submit(
+            self.worker.download_single(it, Path(out), name_template=name_template,
+                                        dedupe=dedupe),
+            label=t("online.task.preview"))
 
     # ---------- 查看器 ----------
     def _open_viewer(self, it: MediaItem) -> None:
@@ -1003,7 +1104,7 @@ class App(LangMixin, GridNavMixin):
             previous.close()
         viewer_items = [
             ViewerItem(
-                name=item_name(x),
+                name=item_name(x, self.e_name_tpl.get().strip()),
                 kind="video" if x.kind == "video" else "image",
                 size=x.size or 0,
                 mtime=x.date.timestamp() if x.date else 0.0,
@@ -1134,7 +1235,7 @@ class App(LangMixin, GridNavMixin):
 
         与缓存模式同一套措辞（共用键 common.count_none / count_selected）。
         """
-        picked = [it for it in self.items if it.selected]
+        picked = [it for it in (self.all_items or self.items) if it.selected]
         n = len(picked)
         if n:
             size = sum(it.size or 0 for it in picked)
@@ -1148,17 +1249,13 @@ class App(LangMixin, GridNavMixin):
         self._update_overview()
 
     def _update_overview(self) -> None:
-        """操作条显示当前视图概览（已加载的缩略图数量）。
-
-        API 模式没有「筛选 / 搜索」这类会改变可见条目的操作，故「显示 / 总数」相等；
-        这里沿用与缓存模式同一文案键、同一版式，保证两模式的用户可见文本一致。
-        """
-        if not self.items:
+        """操作条显示当前视图概览（筛选后的条数 / 已加载总数）。"""
+        if not self.all_items:
             self.l_overview.configure(text="")
             return
         self.l_overview.configure(
             text=t("common.view_overview", kind=t("kind.all"),
-                   shown=len(self.items), total=len(self.items)))
+                   shown=len(self.items), total=len(self.all_items)))
 
     def relayout(self) -> None:
         """按画布宽度重排列数，并只为可见区创建/复用单元格。
@@ -1228,7 +1325,7 @@ class App(LangMixin, GridNavMixin):
         """Ctrl+S：下载已选条目；没有选中时保持安静。"""
         if self.busy:
             return
-        if any(it.selected for it in self.items):
+        if any(it.selected for it in (self.all_items or self.items)):
             self.on_download()
 
     def _grid_refresh(self) -> None:
@@ -1290,7 +1387,7 @@ class App(LangMixin, GridNavMixin):
         """新一批媒体：建格子、重排、更新分页游标与进度基准。"""
         _, items, cursor, exhausted = msg
         items = list(items)
-        room = MAX_ITEMS - len(self.items)
+        room = MAX_ITEMS - len(self.all_items)
         if room <= 0:
             items = []
             exhausted = True
@@ -1300,8 +1397,9 @@ class App(LangMixin, GridNavMixin):
         self.next_offset = cursor or 0
         self.exhausted = bool(exhausted)
         for it in items:
-            self.items.append(it)
+            self.all_items.append(it)
             self.by_id[it.msg_id] = it
+        self._rebuild_items()
         self.columns = 0
         self.relayout()
         self._update_overview()          # 新一批到位后刷新缩略图数量概览
@@ -1354,8 +1452,10 @@ class App(LangMixin, GridNavMixin):
         """下载完成：提示结果并打开本次保存报告。"""
         _, _out, ok, fail, *rest = msg
         report_path = rest[0] if rest else None
+        skipped = int(rest[1]) if len(rest) > 1 and rest[1] is not None else 0
         self.pb.configure(value=100)
-        self.set_status("online.status.done", ok=ok, fail=fail)
+        key = "online.status.done_skipped" if skipped else "online.status.done"
+        self.set_status(key, ok=ok, fail=fail, skipped=skipped)
         if report_path:
             self._show_report(Path(report_path))
 
@@ -1376,7 +1476,7 @@ class App(LangMixin, GridNavMixin):
 
     def _retry_download(self, item_ids: list[str]) -> None:
         """从报告窗口重试失败项；按 msg_id 映射回当前列表。"""
-        by_id = {str(it.msg_id): it for it in self.items}
+        by_id = {str(it.msg_id): it for it in (self.all_items or self.items)}
         items = [by_id[i] for i in item_ids if i in by_id]
         if items:
             self._start_download(items)
@@ -1415,10 +1515,11 @@ class App(LangMixin, GridNavMixin):
         state = "disabled" if busy else "normal"
         self.b_login.configure(state=state)
         self.b_load.configure(state=state)
-        has_sel = any(it.selected for it in self.items)
+        has_sel = any(it.selected for it in (self.all_items or self.items))
         self.b_dl.configure(
             state="disabled" if (busy or not has_sel) else "normal")
-        more_state = "disabled" if (busy or self.exhausted or not self.items) else "normal"
+        more_state = ("disabled" if (busy or self.exhausted or not self.all_items)
+                      else "normal")
         self.b_more.configure(state=more_state)
         if busy:
             self.b_cancel.configure(state="normal")

@@ -73,6 +73,10 @@ class SaveReport:
     def cancelled_count(self) -> int:
         return sum(1 for e in self.entries if e.status == "cancelled")
 
+    @property
+    def skipped_count(self) -> int:
+        return sum(1 for e in self.entries if e.status == "skipped")
+
     def write(self, out_dir: Path) -> Path | None:
         """把报告写到 out_dir；没有条目时返回 None。"""
         if not self.entries:

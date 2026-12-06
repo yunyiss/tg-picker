@@ -46,7 +46,9 @@ from tgp.core.cache_service import (
     load_config,
     save_config,
 )
-from tgp.core.cache_source import MediaItem, export_one, save_items
+from tgp.core.cache_source import MediaItem, export_one, output_name, save_items
+from tgp.core.dedupe import DedupeIndex
+from tgp.core.filters import FilterError, parse_filter
 from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui import firstrun
@@ -54,7 +56,7 @@ from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
-from tgp.ui.lang import LangMixin
+from tgp.ui.lang import LangMixin, filter_error_text
 from tgp.ui.report_window import ReportWindow
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
@@ -208,6 +210,7 @@ class CacheApp(LangMixin, GridNavMixin):
 
         self.all_items: list[MediaItem] = []
         self.items: list[MediaItem] = []
+        self._query = None                 # 已解析的筛选表达式（None=不过滤）
         self.selected: set[str] = set()
         self.columns = 1
         self.last_click: int | None = None
@@ -429,6 +432,21 @@ class CacheApp(LangMixin, GridNavMixin):
             "cache.bottom.bydate")
         self.cb_bydate.pack(anchor="w", pady=(0, 6))
 
+        self._T(ttk.Label(parent, style="Sub.TLabel"),
+                "cache.naming.label").pack(anchor="w")
+        self.e_name_tpl = ttk.Entry(parent)
+        self.e_name_tpl.pack(fill="x", pady=(4, 2))
+        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=250,
+                          justify="left"),
+                "cache.naming.hint").pack(anchor="w", pady=(0, 6))
+
+        self.v_dedupe = tk.BooleanVar(value=True)
+        self.cb_dedupe = self._T(
+            ttk.Checkbutton(parent, variable=self.v_dedupe,
+                            style="TCheckbutton"),
+            "dedupe.label")
+        self.cb_dedupe.pack(anchor="w", pady=(0, 6))
+
         self.b_clean = self._T(
             PillButton(parent, variant="secondary", font_size=9, padx=12, pady=5,
                        command=self.on_clean_cache), "cache.setup.clean_btn")
@@ -495,6 +513,21 @@ class CacheApp(LangMixin, GridNavMixin):
         self.e_search = ttk.Entry(row)
         self.e_search.pack(side="left", fill="x", expand=True, padx=(8, 8))
         self.e_search.bind("<KeyRelease>", self._on_search_key)
+
+        # 筛选表达式：与上面的关键字搜索相互独立（可叠加）
+        frow = ttk.Frame(parent, style="Panel.TFrame")
+        frow.pack(fill="x", pady=(4, 0))
+        self._T(ttk.Label(frow, style="Sub.TLabel"),
+                "filter.label").pack(side="left")
+        self.e_filter = ttk.Entry(frow)
+        self.e_filter.pack(side="left", fill="x", expand=True, padx=(8, 8))
+        self.e_filter.bind("<Return>", lambda e: self.on_filter_apply())
+        self._T(PillButton(frow, variant="ghost", font_size=9, padx=10, pady=5,
+                           command=self.on_filter_apply),
+                "filter.apply").pack(side="right")
+        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=600,
+                          justify="left"),
+                "filter.hint").pack(anchor="w", pady=(2, 0))
 
     # ---------- 性能档位 ----------
     def _gear_workers(self, key: str) -> int:
@@ -781,6 +814,20 @@ class CacheApp(LangMixin, GridNavMixin):
         self._apply_gear()           # 先建好工作线程池（此前为 None），供缩略图加载用
         if cfg.get("by_date") is not None:
             self.v_bydate.set(bool(cfg["by_date"]))
+        tpl = cfg.get("name_template")
+        if isinstance(tpl, str) and tpl:
+            self.e_name_tpl.delete(0, "end")
+            self.e_name_tpl.insert(0, tpl)
+        saved_filter = cfg.get("filter")
+        if isinstance(saved_filter, str) and saved_filter.strip():
+            self.e_filter.delete(0, "end")
+            self.e_filter.insert(0, saved_filter)
+            try:
+                self._query = parse_filter(saved_filter)
+            except FilterError:
+                self._query = None      # 旧配置损坏时静默忽略，界面仍可用
+        if cfg.get("dedupe") is not None:
+            self.v_dedupe.set(bool(cfg["dedupe"]))
 
     # ------------------------- 读取 -------------------------
     def on_browse(self) -> None:
@@ -943,6 +990,18 @@ class CacheApp(LangMixin, GridNavMixin):
         self.update_count()
 
     # ------------------------- 筛选 -------------------------
+    def on_filter_apply(self) -> None:
+        """解析并应用筛选表达式；非法表达式提示原因且保持原条件。"""
+        text = self.e_filter.get().strip()
+        try:
+            query = parse_filter(text)
+        except FilterError as exc:
+            messagebox.showwarning(_app_title(), filter_error_text(exc))
+            return
+        self._query = query
+        save_config({"filter": text})
+        self.on_filter_change()
+
     def on_filter_change(self) -> None:
         """筛选/排序变化后重建视图：清空选中与缩略图缓存并回到顶部。"""
         self.apply_filter_sort()
@@ -974,6 +1033,14 @@ class CacheApp(LangMixin, GridNavMixin):
         kw = self.e_search.get().strip().lower()
         if kw:
             items = [it for it in items if kw in it.name.lower() or kw in it.entry.rel.lower()]
+
+        if self._query is not None:
+            items = [
+                it for it in items
+                if self._query.matches(
+                    size=it.size, when=datetime.fromtimestamp(it.mtime),
+                    kind=it.kind, ext=it.entry.ext, name=it.name)
+            ]
 
         sort = self.v_sort.get()
         if sort == "date_desc":
@@ -1312,7 +1379,8 @@ class CacheApp(LangMixin, GridNavMixin):
             previous.close()
         snapshot = list(self.items)
         viewer_items = [
-            ViewerItem(name=it.name, kind=it.kind, size=it.size,
+            ViewerItem(name=output_name(it, self.e_name_tpl.get().strip()),
+                       kind=it.kind, size=it.size,
                        mtime=it.mtime, source=t("viewer.source_cache"))
             for it in snapshot
         ]
@@ -1443,7 +1511,8 @@ class CacheApp(LangMixin, GridNavMixin):
             it = self.items[idx]
             self.set_status(
                 "cache.status.hover",
-                name=it.name, size=human_size(it.size),
+                name=output_name(it, self.e_name_tpl.get().strip()),
+                size=human_size(it.size),
                 time=f"{datetime.fromtimestamp(it.mtime):%Y-%m-%d %H:%M}",
                 label=it.entry.label,
             )
@@ -1476,14 +1545,18 @@ class CacheApp(LangMixin, GridNavMixin):
             messagebox.showwarning(_app_title(), t("cache.dialog.no_out_dir"))
             return
         if not messagebox.askyesno(
-            _app_title(), t("cache.dialog.confirm_export", out=out, name=it.name)
+            _app_title(), t("cache.dialog.confirm_export", out=out,
+                            name=output_name(it, self.e_name_tpl.get().strip()))
         ):
             return
         self._exporting = True
         self._export_report = on_done
         tdata = Path(self.e_tdata.get().strip())
         passcode = self.e_pass.get()
-        self.set_status("cache.status.exporting", name=it.name)
+        name_template = self.e_name_tpl.get().strip()
+        name = output_name(it, name_template)
+        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
+        self.set_status("cache.status.exporting", name=name)
 
         def work():
             dest = None
@@ -1491,22 +1564,26 @@ class CacheApp(LangMixin, GridNavMixin):
             report = SaveReport("cache")
             started = time.monotonic()
             try:
-                dest = export_one(it, Path(out), tdata, passcode, reader=self.reader)
+                dest = export_one(it, Path(out), tdata, passcode, reader=self.reader,
+                                  name_template=name_template)
                 size = digest = None
                 try:
                     size = dest.stat().st_size
                     digest = SaveReport.sha256_file(dest)
                 except OSError:
                     pass
+                if dedupe is not None:
+                    dedupe.record("cache", it.entry.rel, it.size, digest, name)
+                    dedupe.save()
                 report.add(
-                    str(it.entry.rel), it.name, "ok",
+                    str(it.entry.rel), name, "ok",
                     output_path=str(dest), size=size, sha256=digest,
                     elapsed_ms=int((time.monotonic() - started) * 1000),
                 )
             except Exception as exc:
                 err = f"{exc.__class__.__name__}: {exc}"
                 report.add(
-                    str(it.entry.rel), it.name, "failed", error=err,
+                    str(it.entry.rel), name, "failed", error=err,
                     elapsed_ms=int((time.monotonic() - started) * 1000),
                 )
             finally:
@@ -1661,6 +1738,15 @@ class CacheApp(LangMixin, GridNavMixin):
         tdata = Path(self.e_tdata.get().strip())
         passcode = self.e_pass.get()
         by_date = bool(self.v_bydate.get())
+        name_template = self.e_name_tpl.get().strip()
+        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
+        skip_known = False
+        if dedupe is not None:
+            known = sum(1 for it in items
+                        if dedupe.is_known("cache", it.entry.rel, it.size))
+            if known:
+                skip_known = messagebox.askyesno(
+                    _app_title(), t("dedupe.confirm", n=known, total=len(items)))
         self.busy = True
         self.set_busy(True)
         self._show_progress(0)
@@ -1674,13 +1760,16 @@ class CacheApp(LangMixin, GridNavMixin):
                     items, Path(out), tdata, passcode, by_date=by_date,
                     progress_cb=lambda d, tot, n: self.ui_q.put(("save_progress", d, tot, n)),
                     cancel_event=self.cancel, reader=reader, report=report,
+                    name_template=name_template, dedupe=dedupe,
+                    skip_known=skip_known,
                 )
                 try:
                     report_path = report.write(Path(out))
                 except OSError:
                     report_path = None
                 self.ui_q.put(("save_done", Path(out), ok, fail,
-                               str(report_path) if report_path is not None else None))
+                               str(report_path) if report_path is not None else None,
+                               report.skipped_count))
             except Exception as exc:  # pragma: no cover
                 # 只报错即可：load_error 分支已复位 busy，再补一条 save_done
                 # 会导致连弹两个对话框（且后者用成功文案）。
@@ -1791,14 +1880,22 @@ class CacheApp(LangMixin, GridNavMixin):
         """保存完成：提示结果、记住选项，并打开本次保存报告。"""
         _, out, ok, fail, *rest = msg
         report_path = rest[0] if rest else None
+        skipped = int(rest[1]) if len(rest) > 1 and rest[1] is not None else 0
         self.busy = False
         self.set_busy(False)
         self._hide_progress()
         # 有失败时提示去看日志文件（逐条原因写在里面）
-        key = "cache.status.save_done_failed" if fail else "cache.status.save_done"
-        self.set_status(key, ok=ok, fail=fail)
+        if skipped:
+            key = "cache.status.save_done_skipped"
+        elif fail:
+            key = "cache.status.save_done_failed"
+        else:
+            key = "cache.status.save_done"
+        self.set_status(key, ok=ok, fail=fail, skipped=skipped)
         save_config({"out_dir": str(out), "kind": self.v_kind.get(),
                      "sort": self.v_sort.get(), "by_date": bool(self.v_bydate.get()),
+                     "name_template": self.e_name_tpl.get().strip(),
+                     "dedupe": bool(self.v_dedupe.get()),
                      "formats": [e for e, v in self.v_formats.items() if v.get()]})
         if report_path:
             self._show_report(Path(report_path))

@@ -19,6 +19,7 @@ _STATUS_KEYS = {
     "ok": "report.status_ok",
     "failed": "report.status_failed",
     "cancelled": "report.status_cancelled",
+    "skipped": "report.status_skipped",
 }
 
 
@@ -70,7 +71,8 @@ class ReportWindow(tk.Toplevel):
         header = tk.Label(
             self,
             text=t("report.summary", source=t(source_key), ok=report.ok_count,
-                   fail=len(report.failed_entries), cancelled=report.cancelled_count),
+                   fail=len(report.failed_entries), cancelled=report.cancelled_count,
+                   skipped=report.skipped_count),
             bg=PANEL, fg=FG, anchor="w", padx=14, pady=10,
             font=(FONT, 10, "bold"),
         )

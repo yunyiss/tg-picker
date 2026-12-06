@@ -37,6 +37,8 @@ from telethon.tl.types import (
 
 from tgp import app_paths, ui_kit
 from tgp.core import secret_store
+from tgp.core.dedupe import DedupeIndex
+from tgp.core.naming import render_name, sanitize
 from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui_kit import THUMB, unique_path
@@ -81,13 +83,6 @@ IMAGE_EXT = {"image/jpeg": ".jpg", "image/png": ".png",
 VIDEO_EXT = {"video/mp4": ".mp4", "video/webm": ".webm",
              "video/quicktime": ".mov", "video/x-matroska": ".mkv"}
 
-_ILLEGAL = '<>:"/\\|?*'
-# Windows 保留设备名：即使带扩展名（如 CON.jpg）也建不出来，统一加前缀规避。
-_RESERVED_NAMES = (
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{i}" for i in range(1, 10)}
-    | {f"LPT{i}" for i in range(1, 10)}
-)
 _PROXY_KINDS = {"socks5": "socks5", "socks4": "socks4", "http": "http", "https": "http"}
 
 
@@ -147,21 +142,6 @@ def save_config(data: dict) -> None:
 # --------------------------------------------------------------------------
 # 工具函数
 # --------------------------------------------------------------------------
-def sanitize(name: str, maxlen: int = 120) -> str:
-    """把字符串净化成 Windows 可用的文件名片段。
-
-    除非法字符、控制字符与结尾的点/空格外，还要规避 ``CON`` / ``NUL`` /
-    ``COM1`` 这类保留设备名——它们即使带扩展名也无法创建。
-    """
-    cleaned = "".join("_" if (c in _ILLEGAL or ord(c) < 32) else c for c in name)
-    cleaned = cleaned.rstrip(" .")[:maxlen]
-    if not cleaned:
-        return "unnamed"
-    if cleaned.split(".", 1)[0].upper() in _RESERVED_NAMES:
-        cleaned = "_" + cleaned[:maxlen - 1]
-    return cleaned
-
-
 def classify(msg) -> str | None:
     """判断消息媒体类型：photo / video / file；非媒体或贴纸/音频返回 None。"""
     media = getattr(msg, "media", None)
@@ -258,15 +238,25 @@ def ext_for(item: MediaItem) -> str:
     return ".bin"
 
 
-def item_name(it: MediaItem) -> str:
+def item_name(it: MediaItem, template: str = "") -> str:
     """条目落盘用的文件名（**不含目录**）。
 
     双击确认与真正下载共用同一套命名，避免两处规则漂移。
+    ``template`` 为空时保持原有命名；非空时按模板渲染（见 :mod:`tgp.core.naming`）。
     """
     date = it.date if isinstance(it.date, datetime) else datetime.now()
+    ext = ext_for(it)
     if it.file_name:
-        return f"{sanitize(Path(it.file_name).stem)}{ext_for(it)}"
-    return f"{it.kind}_{date:%Y%m%d_%H%M%S}_{it.msg_id}{ext_for(it)}"
+        stem = sanitize(Path(it.file_name).stem)
+    else:
+        stem = f"{it.kind}_{date:%Y%m%d_%H%M%S}_{it.msg_id}"
+    if not (template or "").strip():
+        return f"{stem}{ext}"
+    kind = "image" if it.kind == "photo" else it.kind
+    return render_name(
+        template, stem=stem, when=date, msg_id=it.msg_id, kind=kind,
+        size=it.size, ext=ext,
+    )
 
 
 def parse_proxy(text: str) -> tuple | None:
@@ -794,14 +784,15 @@ class Worker:
         await asyncio.gather(*(one(it) for it in items))
 
     # ----- 下载 -----
-    async def _download_one(self, it: MediaItem, out_dir: Path) -> Path:
+    async def _download_one(self, it: MediaItem, out_dir: Path,
+                            name_template: str = "") -> Path:
         """下载一个媒体原件到 out_dir，返回路径。带 FloodWait 重试。
 
         先写同目录下的临时文件（``<名>.part``），**成功后再原子改名**到最终路径——
         这样中途失败/取消时，输出目录里不会留下"看着正常、其实是半截"的坏文件。
         """
         date = it.date if isinstance(it.date, datetime) else datetime.now()
-        path = unique_path(out_dir / sanitize(item_name(it), 150))
+        path = unique_path(out_dir / sanitize(item_name(it, name_template), 150))
         tmp = unique_path(path.with_name(path.name + ".part"))
         client = self.client
         if client is None:
@@ -833,7 +824,10 @@ class Worker:
             except OSError:
                 pass
 
-    async def download_items(self, items: list[MediaItem], out_dir: Path) -> None:
+    async def download_items(self, items: list[MediaItem], out_dir: Path,
+                             name_template: str = "",
+                             dedupe: DedupeIndex | None = None,
+                             skip_known: bool = False) -> None:
         """批量下载原件到 out_dir；逐个报进度，结束投递 download_done。"""
         report = SaveReport("api")
         try:
@@ -846,28 +840,48 @@ class Worker:
             for idx, it in enumerate(items, 1):
                 if self.cancel.is_set():
                     for rest in items[idx - 1:]:
-                        report.add(str(rest.msg_id), item_name(rest), "cancelled")
+                        report.add(str(rest.msg_id), item_name(rest, name_template),
+                                   "cancelled")
                     self.post("log", t("online.log.dl_cancel", ok=ok, left=total - idx + 1))
                     break
-                name = item_name(it)
+                name = item_name(it, name_template)
                 started = time.monotonic()
                 self.post("progress", idx - 1, total, name)
+                if (dedupe is not None and skip_known
+                        and dedupe.is_known("api", it.msg_id, it.size)):
+                    report.add(str(it.msg_id), name, "skipped")
+                    self.post("log", t("online.log.dl_item_skipped",
+                                       idx=idx, total=total, name=name))
+                    self.post("progress", idx, total, name)
+                    continue
                 try:
-                    path = await self._download_one(it, out_dir)
-                    ok += 1
+                    path = await self._download_one(it, out_dir, name_template)
                     size = digest = None
                     try:
                         size = path.stat().st_size
                         digest = SaveReport.sha256_file(path)
                     except OSError:
                         pass
-                    report.add(
-                        str(it.msg_id), name, "ok",
-                        output_path=str(path), size=size, sha256=digest,
-                        elapsed_ms=int((time.monotonic() - started) * 1000),
-                    )
-                    self.post("log", t("online.log.dl_item_ok",
-                                       idx=idx, total=total, name=path.name))
+                    if dedupe is not None and skip_known and dedupe.digest_known(digest):
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                        dedupe.record("api", it.msg_id, it.size, digest, name)
+                        report.add(str(it.msg_id), name, "skipped", sha256=digest)
+                        self.post("log", t("online.log.dl_item_skipped",
+                                           idx=idx, total=total, name=name))
+                    else:
+                        ok += 1
+                        if dedupe is not None:
+                            dedupe.record("api", it.msg_id, it.size, digest, name)
+                        report.add(
+                            str(it.msg_id), name, "ok",
+                            output_path=str(path), size=size, sha256=digest,
+                            elapsed_ms=int((time.monotonic() - started) * 1000),
+                        )
+                        self.post("log", t("online.log.dl_item_ok",
+                                           idx=idx, total=total, name=path.name))
                 except errors.FloodWaitError as exc:
                     fail += 1
                     report.add(
@@ -888,20 +902,25 @@ class Worker:
                                        name=exc.__class__.__name__, exc=exc))
                 self.post("progress", idx, total, name)
                 await asyncio.sleep(0.35)  # 温和控速，避免触发限流
+            if dedupe is not None:
+                dedupe.save()
             try:
                 report_path = report.write(out_dir)
             except OSError:
                 report_path = None
             self.post("log", t("online.log.dl_done", ok=ok, fail=fail))
             self.post("download_done", out_dir, ok, fail,
-                      str(report_path) if report_path is not None else None)
+                      str(report_path) if report_path is not None else None,
+                      report.skipped_count)
         except Exception as exc:
             self.post("log", t("online.log.dl_interrupted",
                                name=exc.__class__.__name__, exc=exc))
         finally:
             self.post("busy", False)
 
-    async def download_single(self, it: MediaItem, out_dir: Path) -> None:
+    async def download_single(self, it: MediaItem, out_dir: Path,
+                              name_template: str = "",
+                              dedupe: DedupeIndex | None = None) -> None:
         """双击预览：把这一条原件下载到输出目录。"""
         path: Path | None = None
         err: str | None = None
@@ -910,15 +929,18 @@ class Worker:
         try:
             out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
-            path = await self._download_one(it, out_dir)
+            path = await self._download_one(it, out_dir, name_template)
             size = digest = None
             try:
                 size = path.stat().st_size
                 digest = SaveReport.sha256_file(path)
             except OSError:
                 pass
+            if dedupe is not None:
+                dedupe.record("api", it.msg_id, it.size, digest,
+                              item_name(it, name_template))
             report.add(
-                str(it.msg_id), item_name(it), "ok",
+                str(it.msg_id), item_name(it, name_template), "ok",
                 output_path=str(path), size=size, sha256=digest,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
@@ -926,12 +948,14 @@ class Worker:
         except Exception as exc:
             err = f"{exc.__class__.__name__}: {exc}"
             report.add(
-                str(it.msg_id), item_name(it), "failed", error=err,
+                str(it.msg_id), item_name(it, name_template), "failed", error=err,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
             )
             self.post("log", t("online.log.dl_single_failed",
                                name=exc.__class__.__name__, exc=exc))
         finally:
+            if dedupe is not None:
+                dedupe.save()
             try:
                 report_path = report.write(out_dir)
             except OSError:

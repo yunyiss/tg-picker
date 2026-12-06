@@ -63,7 +63,8 @@ python_version = "3.11"
 files = ["tgp/core/cache_source.py", "tgp/core/cache_service.py", "tgp/ui_kit.py",
          "tgp/ui/lang.py", "tgp/ui/style.py", "tgp/i18n.py", "tgp/app_paths.py",
          "tgp/core/online_core.py", "tgp/core/secret_store.py",
-         "tgp/core/tdata_passcode.py"]
+         "tgp/core/tdata_passcode.py", "tgp/core/naming.py", "tgp/core/filters.py",
+         "tgp/core/dedupe.py"]
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
