@@ -330,6 +330,26 @@ def test_sidebar_scrolls_to_bottom_when_window_is_short(tk_root):
 
 
 @pytest.mark.gui
+def test_sidebar_content_stays_at_top_when_it_fits(tk_root):
+    """内容比视口矮时不能出现顶部空白，也不能再向上滑动。"""
+    i18n.set_language("zh")
+    app = cp.CacheApp(tk_root)
+    try:
+        tk_root.minsize(1, 1)
+        tk_root.geometry("1000x900")
+        tk_root.update()
+        shell = app.shell
+        shell.panel_canvas.update_idletasks()
+        first = shell.section_labels[0]
+        offset = first.winfo_rooty() - shell.panel_canvas.winfo_rooty()
+        assert offset < 40, f"首个分组应贴近顶部，实际偏移 {offset}"
+        shell.panel_canvas.yview_moveto(0.5)
+        assert shell.panel_canvas.yview()[0] == 0.0, "内容放得下时不应能向上/向下滚动"
+    finally:
+        app._on_close()
+
+
+@pytest.mark.gui
 def test_sidebar_sections_match(two_apps):
     """两模式都用单页分组侧栏，且分组顺序一致。"""
     cache_app, online_app = two_apps

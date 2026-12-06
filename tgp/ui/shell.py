@@ -102,8 +102,12 @@ class AppShell:
 
     def _refresh_scrollregion(self, _event=None) -> None:
         bbox = self.panel_canvas.bbox("all")
-        if bbox:
-            self.panel_canvas.configure(scrollregion=bbox)
+        if not bbox:
+            return
+        # 内容比可视区矮时，把滚动区补到视口高度：否则 Tk 会把较小的
+        # scrollregion 居中显示，顶部留出一段空白，看起来像“还能往上滑”。
+        height = max(bbox[3], self.panel_canvas.winfo_height())
+        self.panel_canvas.configure(scrollregion=(0, 0, bbox[2], height))
 
     def _on_canvas_resize(self, event) -> None:
         if self._inner_window:
