@@ -116,6 +116,10 @@ bulk-export with another tool first.
      machine's hardware on launch (low-spec devices are clamped so it never over-threads);
      a cold scan measured 12.6s → 4.8s
    - **Split by date** — store files in date-based subfolders
+   - **Name template** — customize output file names with `{stem}` `{date}` `{time}`
+     `{datetime}` `{msg_id}` `{kind}` `{size}`; empty = default name, extension is appended
+   - **Skip previously saved files** (on by default) — checks item identity and content
+     before saving and asks whether to skip duplicates
    - **Clear cache** — reclaim the index and thumbnail disk space
 4. Click **Start scan** — nothing is scanned automatically on launch (so it never
    decrypts everything on startup); about 5–13 seconds the first time (thumbnails are
@@ -129,6 +133,9 @@ bulk-export with another tool first.
    - **Arrow keys** move the focus, **Space** toggles selection, **Home/End** jump to the
      first/last item, **PgUp/PgDn** page, **Ctrl+S** saves the selection
    - **Ctrl+A** selects all current results / **Esc** clears the selection
+   - **Filter expression** — type a combined condition in the command bar, e.g.
+     `size>=10MB; kind=image; date>=2026-01-01; ext=jpg,png; name~keyword`;
+     it stacks with the keyword search and save-content dropdown; empty = no filter
 6. Choose the **Save to** folder (you can click **Open folder** to open it in the file
    manager — falling back to copying the path to the clipboard if that fails) → click
    **Save selected**. The save button is disabled while nothing is selected; **Cancel**
@@ -154,6 +161,19 @@ bulk-export with another tool first.
 - When the thumbnail cache grows too large, click **Clear cache**: it deletes only the
   thumbnails, index and frame temp files (and reports how much was freed); they are
   rebuilt automatically. **Your tdata and any media you saved are untouched.**
+
+### Filtering, naming and dedupe
+
+- **Filter expression**: separate clauses with semicolons or newlines; supported fields are
+  `size>=10MB`, `date>=2026-01-01`, `kind=image,video`, `ext=jpg,png`, `name~keyword`.
+  Sizes accept B / KB / MB / GB / TB; kinds accept image (photo is equivalent), video, file.
+  Invalid expressions report the offending clause and keep the previous results.
+- **Name template**: it only covers the part before the extension, which is appended
+  automatically. Examples: `{date}_{stem}`, `tg_{datetime}_{msg_id}`, `{kind}_{date}_{size}`.
+- **Save dedupe**: the index lives in `dedupe.json` under the data directory and checks both
+  item identity and file SHA-256. When a historical hit is found you are asked whether to skip;
+  skipped items are not written and appear as "Skipped" in the save report. Deleting
+  `dedupe.json` only loses the history and never touches files you already saved.
 
 ---
 
@@ -208,6 +228,15 @@ never scrolled past in the client).
   **`os.chmod` on Windows does not restrict other users**, so the session file still relies
   on the data directory's own ACL (e.g. choose the user directory, or restrict it to your
   account).
+
+### Filtering, naming and dedupe
+
+- The **Filter expression** in the command bar only filters **already loaded** items and
+  never rescans the server; the syntax is the same as in cache mode.
+- **Name template** and **Skip previously saved files** live under **More settings** on the
+  sign-in page; a batch save asks before skipping historical duplicates.
+- The dedupe index is shared by both modes (`dedupe.json`): item identity includes the
+  source, while the content digest is checked across sources.
 
 ---
 

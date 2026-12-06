@@ -22,6 +22,9 @@ tg-picker/
 │  │  ├─ cache_source.py          缓存解密/索引/缩略图/保存
 │  │  ├─ cache_service.py         缓存服务层（扫描/清理/配置）
 │  │  ├─ online_core.py           API 核心（Worker/Prompter/命名/代理）
+│  │  ├─ naming.py                输出文件命名模板渲染
+│  │  ├─ filters.py               筛选表达式解析与匹配
+│  │  ├─ dedupe.py                保存历史索引（身份 + SHA-256 去重）
 │  │  ├─ secret_store.py          Windows DPAPI 凭据加解密
 │  │  └─ tdata_passcode.py        Telegram 7.3.1 KD2 本地密码适配
 │  └─ ui/
@@ -59,6 +62,9 @@ tg-picker/
 | `tgp/core/cache_source.py` | 缓存解密与读取（TDEF、索引、缩略图缓存、抽帧、输出格式过滤） |
 | `tgp/core/cache_service.py` | 缓存服务层：路径常量、`load_cache()`、清理缓存、配置读写 |
 | `tgp/core/online_core.py` | API 核心：媒体识别/命名/代理、`Worker`/`Prompter`、会话权限收紧、配置读写（敏感字段 DPAPI 加密） |
+| `tgp/core/naming.py` | 输出文件命名模板：占位符替换、大小格式化与 Windows 文件名净化 |
+| `tgp/core/filters.py` | 筛选表达式：`size/date/kind/ext/name` 解析、校验与匹配 |
+| `tgp/core/dedupe.py` | 保存历史索引：身份键 + SHA-256，原子落盘；保存前查重、保存后登记 |
 | `tgp/core/secret_store.py` | Windows DPAPI 凭据加解密；非 Windows 原样返回，交给文件权限 |
 | `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 本地密码（Argon2id/scrypt）适配；旧格式交给 tg-scoop |
 | `launcher.py` | 根入口薄壳：调用 `tgp.ui.launcher.main()` |
@@ -195,7 +201,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: 跳过需要显示器的 GUI 用例
 .venv\Scripts\python.exe -m pytest -m gui            :: 只跑 GUI 用例
 .venv\Scripts\python.exe -m ruff check .             :: 静态检查
-.venv\Scripts\python.exe -m mypy                     :: 类型检查（10 个纯逻辑模块）
+.venv\Scripts\python.exe -m mypy                     :: 类型检查（13 个纯逻辑模块）
 ```
 
 > 调试时也可直接 **`python launcher.py`**：从终端启动会保留控制台输出；只有用 `run.cmd`（`pythonw`）
@@ -207,6 +213,9 @@ python -m venv .venv
 | `tests/test_cache_source.py` | 定位解密内核、派生 LocalKey、枚举/解密/嗅探/缩略图、索引读写与失效、tdata 只读 | 需真实 tdata |
 | `tests/test_cache_picker_logic.py` | 读取缓存、输出类型过滤、保存（含重名不覆盖）、按日期分目录、单条导出、清理缓存（只删缓存产物）、索引复用率 | 需真实 tdata |
 | `tests/test_online_core.py` | API 核心无 Tk 导入、代理/命名等纯工具函数 | 无 |
+| `tests/test_naming.py` | 命名模板：空模板保持默认、全部占位符、扩展名不重复、非法字符净化 | 无 |
+| `tests/test_filters.py` | 筛选表达式：各字段解析、类型/扩展名归一、日期与大小边界、错误码 | 无 |
+| `tests/test_dedupe.py` | 去重索引读写；缓存与 API 保存跳过身份/摘要重复项 | 无 |
 | `tests/test_cache_service.py` | 缓存服务无 Tk 导入、可清理产物路径 | 无 |
 | `tests/test_security.py` | DPAPI 配置加解密、日志脱敏、配置原子写入、Windows 保留设备名 | 无 |
 | `tests/test_tdata_passcode.py` | 7.3.1 KD2 本地密码：Argon2id / scrypt / 旧 PBKDF2 回退 / 错误映射 | 无（合成夹具）；真实 tdata 用例可选 |
@@ -260,7 +269,9 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 ## 八、代码风格
 
 - `ruff` 只启用确定性检查（`E/F/I/UP/B`，外加圈复杂度 `C90≤15` 与命名 `N`），**不做**格式化重排；`_vendor/` 不参与检查。
-- `mypy` 只覆盖**纯逻辑**模块（`core/cache_source`、`core/cache_service`、`core/online_core`、`core/secret_store`、`core/tdata_passcode` 与共享叶子模块 `ui_kit` / `ui/lang` / `ui/style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
+- `mypy` 只覆盖**纯逻辑**模块（`core/cache_source`、`core/cache_service`、`core/online_core`、
+  `core/naming`、`core/filters`、`core/dedupe`、`core/secret_store`、`core/tdata_passcode`
+  与共享叶子模块 `ui_kit` / `ui/lang` / `ui/style` / `i18n` / `app_paths`）；两个 GUI 大文件暂不纳入。
 - 换行符由 `.gitattributes` 约束：源码与配置 LF、`.cmd`/`.bat` 为 CRLF。
   若在引入这些约定之前克隆过仓库，执行一次归一即可：
 
