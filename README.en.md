@@ -172,8 +172,10 @@ bulk-export with another tool first.
   automatically. Examples: `{date}_{stem}`, `tg_{datetime}_{msg_id}`, `{kind}_{date}_{size}`.
 - **Save dedupe**: the index lives in `dedupe.json` under the data directory and checks both
   item identity and file SHA-256. When a historical hit is found you are asked whether to skip;
-  skipped items are not written and appear as "Skipped" in the save report. Deleting
-  `dedupe.json` only loses the history and never touches files you already saved.
+  skipped items are not written and appear as "Skipped" in the save report. Records verify that
+  the output file still exists — **if you delete a saved image manually, saving it again writes
+  it out** instead of being skipped forever. Deleting `dedupe.json` only loses the history and
+  never touches files you already saved.
 
 ---
 

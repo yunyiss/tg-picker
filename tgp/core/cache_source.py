@@ -849,9 +849,10 @@ class MediaItem:
 def _finish_export(path: Path, *, item_id: object, item_size: int,
                    name: str, dedupe: DedupeIndex | None,
                    skip_known: bool) -> tuple[str, int | None, str | None]:
-    """哈希刚写出的文件并登记；命中已保存摘要时删除副本。
+    """哈希刚写出的文件并登记；命中仍存在的已保存摘要时删除副本。
 
     返回 ``(status, size, digest)``，``status`` 为 ``ok`` 或 ``skipped``。
+    若历史记录对应的输出文件已被用户手动删除，则视为未保存，允许重新写出。
     """
     size: int | None = None
     digest: str | None = None
@@ -860,15 +861,19 @@ def _finish_export(path: Path, *, item_id: object, item_size: int,
         digest = SaveReport.sha256_file(path)
     except OSError:
         pass
-    if dedupe is not None and skip_known and dedupe.digest_known(digest):
+    existing = (dedupe.existing_path(digest, exclude=str(path))
+                if (dedupe and skip_known) else None)
+    if dedupe is not None and existing is not None:
         try:
             path.unlink()
         except OSError:
             pass
-        dedupe.record("cache", item_id, item_size, digest, name)
+        dedupe.record("cache", item_id, item_size, digest, name,
+                      output_path=existing)
         return "skipped", size, digest
     if dedupe is not None:
-        dedupe.record("cache", item_id, item_size, digest, name)
+        dedupe.record("cache", item_id, item_size, digest, name,
+                      output_path=str(path))
     return "ok", size, digest
 
 

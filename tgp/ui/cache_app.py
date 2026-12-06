@@ -1573,7 +1573,8 @@ class CacheApp(LangMixin, GridNavMixin):
                 except OSError:
                     pass
                 if dedupe is not None:
-                    dedupe.record("cache", it.entry.rel, it.size, digest, name)
+                    dedupe.record("cache", it.entry.rel, it.size, digest, name,
+                                  output_path=str(dest))
                     dedupe.save()
                 report.add(
                     str(it.entry.rel), name, "ok",

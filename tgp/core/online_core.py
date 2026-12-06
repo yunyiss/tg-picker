@@ -862,19 +862,23 @@ class Worker:
                         digest = SaveReport.sha256_file(path)
                     except OSError:
                         pass
-                    if dedupe is not None and skip_known and dedupe.digest_known(digest):
+                    existing = (dedupe.existing_path(digest, exclude=str(path))
+                                if (dedupe and skip_known) else None)
+                    if dedupe is not None and existing is not None:
                         try:
                             os.remove(path)
                         except OSError:
                             pass
-                        dedupe.record("api", it.msg_id, it.size, digest, name)
+                        dedupe.record("api", it.msg_id, it.size, digest, name,
+                                      output_path=existing)
                         report.add(str(it.msg_id), name, "skipped", sha256=digest)
                         self.post("log", t("online.log.dl_item_skipped",
                                            idx=idx, total=total, name=name))
                     else:
                         ok += 1
                         if dedupe is not None:
-                            dedupe.record("api", it.msg_id, it.size, digest, name)
+                            dedupe.record("api", it.msg_id, it.size, digest, name,
+                                          output_path=str(path))
                         report.add(
                             str(it.msg_id), name, "ok",
                             output_path=str(path), size=size, sha256=digest,
@@ -938,7 +942,8 @@ class Worker:
                 pass
             if dedupe is not None:
                 dedupe.record("api", it.msg_id, it.size, digest,
-                              item_name(it, name_template))
+                              item_name(it, name_template),
+                              output_path=str(path))
             report.add(
                 str(it.msg_id), item_name(it, name_template), "ok",
                 output_path=str(path), size=size, sha256=digest,
