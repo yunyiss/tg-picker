@@ -65,8 +65,8 @@
   "cell.no_preview": "无预览",
   "cell.loading": "…",
 
-  "cache.tab.cache": "缓存",
-  "cache.tab.filter": "筛选",
+  "cache.section.source": "数据源",
+  "cache.section.view": "筛选与排序",
   "cache.setup.tdata_label": "tdata 目录",
   "cache.setup.passcode_label": "锁定密码",
   "cache.setup.hint": "没设过就留空　·　原 tdata 只读，不会被改动",
@@ -137,8 +137,9 @@
   "cache.dialog.confirm_save_bydate": "（按日期分文件夹）\n",
   "cache.dialog.too_large_warn": "其中 {n} 条超过 {size}，保存时会失败（原因见日志文件）。",
 
-  "online.tab.login": "登录",
-  "online.tab.load": "加载",
+  "online.section.account": "账号",
+  "online.section.load": "加载",
+  "online.section.save": "保存设置",
   "online.login.hint": "首次需在 my.telegram.org 申请 api_id / api_hash",
   "online.login.api_id": "api_id",
   "online.login.api_hash": "api_hash",

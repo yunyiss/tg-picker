@@ -1,42 +1,44 @@
 """两个挑选器共用的「工作台」外壳。
 
-版式（借鉴成熟桌面工具的两段式侧栏）：
+版式（单页可滚动侧栏）：
 
     ┌──────────────────────────────────────────────────┐
     │ 标题 + 模式标识                         语言切换 │  header
-    ├────┬──────────────────┬──────────────────────────┤
-    │ 图 │  分区 Tab         │ 命令栏（搜索 / 日志…）   │  commandbar
-    │ 标 │  ① 设置内容       ├──────────────────────────┤
-    │ 栏 │                  │ 缩略图网格               │  grid_host
-    │    │                  ├──────────────────────────┤
-    │    │                  │ 日志抽屉（API，可折叠）  │  logbar
-    │    │                  ├──────────────────────────┤
-    │    │                  │ 操作条（保存 / 选择）    │  actionbar
-    ├────┴──────────────────┴──────────────────────────┤
+    ├──────────────────┬───────────────────────────────┤
+    │ 侧栏（可滚动）   │ 命令栏（搜索 / 筛选 / 日志）   │  commandbar
+    │  数据源          ├───────────────────────────────┤
+    │  筛选与排序      │ 缩略图网格                    │  grid_host
+    │  保存设置        ├───────────────────────────────┤
+    │                  │ 日志抽屉（API，可折叠）       │  logbar
+    │                  ├───────────────────────────────┤
+    │                  │ 操作条（保存 / 选择）         │  actionbar
+    ├──────────────────┴───────────────────────────────┤
     │ 进度条                                  状态栏    │  statusbar
     └──────────────────────────────────────────────────┘
 
-侧栏分两段：
-- **图标栏**（``rail``）：永远可见，放各分区的图标与折叠按钮；收起后不会“消失”；
-- **展开面板**（``panel``）：顶部分区 Tab + 下方内容，点 ``«`` 收起成图标栏。
+侧栏不再分页：所有分组按任务顺序排在同一个滚动面板里，窗口再矮也能滚到底。
+右上角 ``«`` 收起成窄条，窄条只有一个 ``»`` 展开按钮。
 
 约定：
 - 外壳只负责**搭骨架**并把状态栏控件挂到 app 上（``l_status`` / ``pb``）；
 - ``grid_host`` 不在这里 pack——由各模式在需要的位置（如日志抽屉之后）自行 pack；
-- 分区内容由 app 通过 :meth:`AppShell.build_tabs` 注册，文案走 ``app._T``。
+- 分组内容由 app 通过 :meth:`AppShell.build_sections` 注册，文案走 ``app._T``。
 """
 from __future__ import annotations
 
+import tkinter as tk
 from dataclasses import dataclass, field
 from tkinter import ttk
 
 from tgp.i18n import t
 from tgp.ui import style as ui_style
 from tgp.ui.dpi import apply_default_geometry, dpi_factor, scale  # noqa: F401 - 兼容旧导入
-from tgp.ui.widgets import PillButton, RailButton
+from tgp.ui.style import PANEL
+from tgp.ui.widgets import PillButton
 
-RAIL_W = 56              # 图标栏宽度（设计像素）
+RAIL_W = 56              # 收起后的窄条宽度（设计像素）
 SIDEBAR_W = 288          # 展开面板宽度（设计像素）
+WHEEL_UNITS = 3          # 侧栏滚轮一次滚动多少行
 
 
 @dataclass
@@ -51,6 +53,9 @@ class AppShell:
     rail_sep: ttk.Frame
     panel: ttk.Frame
     panel_header: ttk.Frame
+    panel_canvas: tk.Canvas
+    panel_inner: ttk.Frame
+    panel_scrollbar: ttk.Scrollbar
     main: ttk.Frame
     commandbar: ttk.Frame
     grid_host: ttk.Frame
@@ -58,92 +63,84 @@ class AppShell:
     actionbar: ttk.Frame
     statusbar: ttk.Frame
 
-    # 运行期状态（在 build_shell / build_tabs 里填充）
-    rail_buttons: list = field(default_factory=list)
-    tab_labels: list = field(default_factory=list)
-    tab_lines: list = field(default_factory=list)
-    tab_frames: list = field(default_factory=list)
-    current_tab: int = 0
+    # 运行期状态（在 build_shell / build_sections 里填充）
+    section_labels: list = field(default_factory=list)
+    sections: dict = field(default_factory=dict)
     _sidebar_open: bool = True
     rail_w: int = 0
     panel_w: int = 0
+    _inner_window: int = 0
 
-    # ---------- 分区 Tab ----------
-    def build_tabs(self, app, specs: list[tuple[str, object]]) -> None:
-        """为展开面板创建 Tab 头与内容区；``specs`` 为 ``(文案键, 构建函数)``。"""
-        strip = ttk.Frame(self.panel_header, style="Panel.TFrame")
-        strip.pack(side="left")
-        for i, (key, _builder) in enumerate(specs):
-            cell = ttk.Frame(strip, style="Panel.TFrame")
-            cell.pack(side="left", padx=(0, 20))
-            label = app._T(ttk.Label(cell, style="Tab.TLabel", cursor="hand2"), key)
-            label.pack()
-            line = ttk.Frame(cell, style="TabLineOff.TFrame", height=2)
-            line.pack(fill="x", pady=(6, 0))
-            for widget in (cell, label, line):
-                widget.bind("<Button-1>", lambda _e, idx=i: self.select_tab(idx))
-            self.tab_labels.append(label)
-            self.tab_lines.append(line)
-            self.tab_frames.append(ttk.Frame(self.panel, style="Panel.TFrame"))
-
-        for frame, (_key, builder) in zip(self.tab_frames, specs, strict=False):
+    # ---------- 分组 ----------
+    def build_sections(self, app, specs: list[tuple[str, object]]) -> None:
+        """在滚动面板里按顺序创建分组；``specs`` 为 ``(标题键, 构建函数)``。"""
+        for i, (key, builder) in enumerate(specs):
+            if i:
+                ttk.Frame(self.panel_inner, style="Panel.TFrame",
+                          height=14).pack(fill="x")
+            label = app._T(ttk.Label(self.panel_inner, style="Section.TLabel"), key)
+            label.pack(anchor="w", pady=(0, 8))
+            frame = ttk.Frame(self.panel_inner, style="Panel.TFrame")
+            frame.pack(fill="x")
             builder(frame)          # 构建函数自己往 frame 里 pack 内容
-        self._select(0)
+            self.section_labels.append(label)
+            self.sections[key] = frame
+        self._refresh_scrollregion()
+        self._bind_wheel(self.panel_inner)
 
-    def select_tab(self, index: int) -> None:
-        """切换分区；若面板处于收起状态则一并展开。"""
-        self._select(index)
+    def scroll_to(self, key: str) -> None:
+        """滚动到某个分组；侧栏收起时先展开。"""
+        frame = self.sections.get(key)
+        if frame is None:
+            return
         if not self._sidebar_open:
             self._show_panel()
+        self.panel_inner.update_idletasks()
+        total = max(self.panel_inner.winfo_height(), 1)
+        self.panel_canvas.yview_moveto(
+            min(max(frame.winfo_y() / total, 0.0), 1.0))
 
-    def _select(self, index: int) -> None:
-        self.current_tab = index
-        for i, (label, line) in enumerate(
-                zip(self.tab_labels, self.tab_lines, strict=False)):
-            active = i == index
-            label.configure(style="TabOn.TLabel" if active else "Tab.TLabel")
-            line.configure(style="TabLine.TFrame" if active else "TabLineOff.TFrame")
-        for i, frame in enumerate(self.tab_frames):
-            if i == index:
-                frame.pack(fill="both", expand=True)
-            else:
-                frame.pack_forget()
-        self._sync_rail()
+    def _refresh_scrollregion(self, _event=None) -> None:
+        bbox = self.panel_canvas.bbox("all")
+        if bbox:
+            self.panel_canvas.configure(scrollregion=bbox)
 
-    # ---------- 图标栏 ----------
-    def add_rail_item(self, icon: str, tab_index: int) -> None:
-        """在图标栏追加一个分区入口；点击展开面板并切到对应 Tab。"""
-        btn = RailButton(
-            self.rail, icon=icon, command=lambda: self.open_sidebar(tab_index))
-        btn.pack(pady=(0, 8))
-        self.rail_buttons.append((btn, tab_index))
-        self._sync_rail()
+    def _on_canvas_resize(self, event) -> None:
+        if self._inner_window:
+            self.panel_canvas.itemconfigure(self._inner_window, width=event.width)
+        self._refresh_scrollregion()
 
-    def _sync_rail(self) -> None:
-        """图标栏选中态：只有收起成图标栏时才有意义。"""
-        for btn, idx in self.rail_buttons:
-            btn.set_active((not self._sidebar_open) and idx == self.current_tab)
+    def _wheel(self, event):
+        delta = -1 * int(event.delta / 120) if event.delta else 0
+        if delta:
+            self.panel_canvas.yview_scroll(delta * WHEEL_UNITS, "units")
+        return "break"
+
+    def _wheel_units(self, units: int):
+        self.panel_canvas.yview_scroll(units * WHEEL_UNITS, "units")
+        return "break"
+
+    def _bind_wheel(self, widget) -> None:
+        """给滚动区内的所有控件挂滚轮：悬停在哪都能滚动侧栏。"""
+        widget.bind("<MouseWheel>", self._wheel, add="+")
+        widget.bind("<Button-4>", lambda _e: self._wheel_units(-1), add="+")
+        widget.bind("<Button-5>", lambda _e: self._wheel_units(1), add="+")
+        for child in widget.winfo_children():
+            self._bind_wheel(child)
 
     # ---------- 收起 / 展开 ----------
-    def open_sidebar(self, tab: int | None = None) -> None:
-        """展开面板（可选先切到某个分区）。"""
-        if tab is not None:
-            self._select(tab)
-        self._show_panel()
-
     def toggle_sidebar(self) -> None:
-        """在「窄图标栏」与「完整侧栏」之间切换（两者互斥，不会同时出现）。"""
+        """在「窄条」与「完整侧栏」之间切换（两者互斥，不会同时出现）。"""
         if self._sidebar_open:
-            # 展开 → 收起：换成窄图标栏
+            # 展开 → 收起：换成窄条
             self.panel.pack_forget()
             self.rail_sep.pack(side="left", fill="y")
             self.rail.pack(side="left", fill="y")
             self.sidebar.configure(width=self.rail_w)
             self._sidebar_open = False
         else:
-            # 收起 → 展开：完整侧栏，图标栏整条移除
+            # 收起 → 展开：完整侧栏，窄条整条移除
             self._show_panel()
-        self._sync_rail()
 
     def _show_panel(self) -> None:
         if not self._sidebar_open:
@@ -152,14 +149,13 @@ class AppShell:
             self.panel.pack(side="left", fill="both", expand=True)
             self.sidebar.configure(width=self.panel_w)
             self._sidebar_open = True
-        self._sync_rail()
 
 
 def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShell:
     """搭出工作台骨架；``app`` 需提供 ``root`` 与 LangMixin 的 ``_T`` / ``_build_lang_switch``。"""
     root = app.root
 
-    # 顶栏：短标题 + 模式标识，右侧语言切换（折叠按钮已移入图标栏）
+    # 顶栏：短标题 + 模式标识，右侧语言切换（折叠按钮已移入侧栏）
     header = ttk.Frame(root, style="Panel.TFrame", padding=(18, 8, 18, 8))
     header.pack(fill="x", side="top")
     brand = ttk.Frame(header, style="Panel.TFrame")
@@ -181,12 +177,12 @@ def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShel
                              style=ui_style.PROGRESS_STYLE)
     app._pb_visible = False
 
-    # 主体：左两段式侧栏 + 右工作区
+    # 主体：左侧单页侧栏 + 右工作区
     body = ttk.Frame(root, style="TFrame")
     body.pack(fill="both", expand=True, side="top")
 
     panel_w, rail_w = scale(root, SIDEBAR_W), scale(root, RAIL_W)
-    # 展开状态只放完整面板；图标栏与它的分隔线仅在被收起时才 pack 进来。
+    # 展开状态只放完整面板；窄条与它的分隔线仅在被收起时才 pack 进来。
     sidebar = ttk.Frame(body, style="Panel.TFrame", width=panel_w)
     sidebar.pack(side="left", fill="y")
     sidebar.pack_propagate(False)
@@ -196,10 +192,24 @@ def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShel
     rail.pack_propagate(False)
     rail_sep = ttk.Frame(sidebar, style="Sep.TFrame", width=1)
 
-    panel = ttk.Frame(sidebar, style="Panel.TFrame", padding=(18, 14, 16, 16))
+    panel = ttk.Frame(sidebar, style="Panel.TFrame", padding=(18, 14, 8, 16))
     panel.pack(side="left", fill="both", expand=True)
     panel_header = ttk.Frame(panel, style="Panel.TFrame")
-    panel_header.pack(fill="x", pady=(0, 12))
+    panel_header.pack(fill="x", pady=(0, 4))
+
+    # 滚动区：Canvas + 内部 Frame；内容再长也能滚到底
+    scroll_host = ttk.Frame(panel, style="Panel.TFrame")
+    scroll_host.pack(fill="both", expand=True)
+    panel_canvas = tk.Canvas(scroll_host, bg=PANEL, highlightthickness=0, bd=0)
+    panel_scrollbar = ttk.Scrollbar(
+        scroll_host, orient="vertical", command=panel_canvas.yview,
+        style="Vertical.TScrollbar", takefocus=0)
+    panel_canvas.configure(yscrollcommand=panel_scrollbar.set)
+    panel_scrollbar.pack(side="right", fill="y", padx=(6, 0))
+    panel_canvas.pack(side="left", fill="both", expand=True)
+    panel_inner = ttk.Frame(panel_canvas, style="Panel.TFrame")
+    inner_window = panel_canvas.create_window((0, 0), window=panel_inner,
+                                              anchor="nw")
 
     sidebar_sep = ttk.Frame(body, style="Sep.TFrame", width=1)
     sidebar_sep.pack(side="left", fill="y")
@@ -223,16 +233,21 @@ def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShel
     shell = AppShell(
         header=header, body=body, sidebar=sidebar, sidebar_sep=sidebar_sep,
         rail=rail, rail_sep=rail_sep, panel=panel, panel_header=panel_header,
+        panel_canvas=panel_canvas, panel_inner=panel_inner,
+        panel_scrollbar=panel_scrollbar,
         main=main, commandbar=commandbar, grid_host=grid_host, logbar=logbar,
         actionbar=actionbar, statusbar=statusbar,
-        rail_w=rail_w, panel_w=panel_w,
+        rail_w=rail_w, panel_w=panel_w, _inner_window=inner_window,
     )
-    # 收起态：图标栏顶部的 »（展开）
+    panel_inner.bind("<Configure>", shell._refresh_scrollregion)
+    panel_canvas.bind("<Configure>", shell._on_canvas_resize)
+
+    # 收起态：窄条顶部的 »（展开）
     shell.rail_toggle = PillButton(
         rail, text="»", variant="rail_on", font_size=14, bold=True,
         padx=9, pady=6, command=shell.toggle_sidebar)
     shell.rail_toggle.pack(pady=(0, 12))
-    # 展开态：完整侧栏右上角的 «（收起）
+    # 展开态：侧栏右上角的 «（收起）
     shell.panel_toggle = PillButton(
         panel_header, text="«", variant="rail_on", font_size=11,
         bold=True, padx=8, pady=5, command=shell.toggle_sidebar)

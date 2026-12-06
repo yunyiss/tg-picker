@@ -158,12 +158,11 @@ class App(LangMixin, GridNavMixin):
         # 工作台外壳：登录 / 加载进左侧栏，日志是可折叠抽屉
         self.shell = build_shell(
             self, title_key="app.short_title", badge_key="app.online_badge")
-        self.shell.build_tabs(self, [
-            ("online.tab.login", self._build_login),
-            ("online.tab.load", self._build_chat),
+        self.shell.build_sections(self, [
+            ("online.section.account", self._build_login),
+            ("online.section.load", self._build_chat),
+            ("online.section.save", self._build_save_settings),
         ])
-        self.shell.add_rail_item("user", 0)     # 登录
-        self.shell.add_rail_item("list", 1)     # 选择聊天与筛选
         self._build_commandbar(self.shell.commandbar)
         self._build_actions(self.shell.actionbar)
         self._build_log(self.shell)
@@ -299,19 +298,6 @@ class App(LangMixin, GridNavMixin):
         self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
                           justify="left"),
                 "online.login.proxy_hint").pack(anchor="w")
-        self._T(ttk.Label(self.more_frame, style="Sub.TLabel"),
-                "cache.naming.label").pack(anchor="w", pady=(8, 0))
-        self.e_name_tpl = ttk.Entry(self.more_frame, width=26)
-        self.e_name_tpl.pack(fill="x", pady=(4, 2))
-        self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
-                          justify="left"),
-                "cache.naming.hint").pack(anchor="w")
-        self.v_dedupe = tk.BooleanVar(value=True)
-        self.cb_dedupe = self._T(
-            ttk.Checkbutton(self.more_frame, variable=self.v_dedupe,
-                            style="TCheckbutton"),
-            "dedupe.label")
-        self.cb_dedupe.pack(anchor="w", pady=(6, 0))
         self._sync_more_button()
 
         # 验证码/密码输入行（默认隐藏，收到后台请求时显示）
@@ -340,6 +326,23 @@ class App(LangMixin, GridNavMixin):
     def _sync_more_button(self) -> None:
         key = "common.less_settings" if self._more_open else "common.more_settings"
         self.b_more_settings.configure(text=t(key))
+
+    def _build_save_settings(self, parent) -> None:
+        """保存设置：命名模板与去重开关（与账号、加载分组分开）。"""
+        f = ttk.Frame(parent, style="Panel.TFrame")
+        f.pack(fill="x")
+        self._T(ttk.Label(f, style="Sub.TLabel"),
+                "cache.naming.label").pack(anchor="w")
+        self.e_name_tpl = ttk.Entry(f, width=26)
+        self.e_name_tpl.pack(fill="x", pady=(4, 2))
+        self._T(ttk.Label(f, style="Hint.TLabel", wraplength=250,
+                          justify="left"),
+                "cache.naming.hint").pack(anchor="w")
+        self.v_dedupe = tk.BooleanVar(value=True)
+        self.cb_dedupe = self._T(
+            ttk.Checkbutton(f, variable=self.v_dedupe, style="TCheckbutton"),
+            "dedupe.label")
+        self.cb_dedupe.pack(anchor="w", pady=(8, 0))
 
     def _build_chat(self, parent) -> None:
         """群 / 频道与加载选项：同样纵向排布在侧栏。"""
@@ -433,8 +436,9 @@ class App(LangMixin, GridNavMixin):
         self.bind_grid_keys()
 
     def _empty_action(self) -> None:
-        """空状态主按钮：未登录去「登录」页，已登录去「加载」页。"""
-        self.shell.select_tab(1 if self.logged_in else 0)
+        """空状态主按钮：未登录滚动到「账号」，已登录滚动到「加载」。"""
+        self.shell.scroll_to(
+            "online.section.load" if self.logged_in else "online.section.account")
 
     def _sync_empty_state(self) -> None:
         if self.logged_in:
@@ -1365,7 +1369,7 @@ class App(LangMixin, GridNavMixin):
         _, pkind, key, kw = msg
         self.prompt_kind = pkind
         self._prompt_spec = (key, kw)          # 供切换语言时重渲染
-        self.shell.select_tab(0)               # 验证码/密码在「登录」页，确保用户看得到
+        self.shell.scroll_to("online.section.account")   # 验证码/密码在「账号」分组
         self.l_prompt.configure(text=t(key, **kw))
         self.e_prompt.configure(show="*" if pkind == "password" else "")
         self.pf.pack(fill="x", after=self._login_frame)

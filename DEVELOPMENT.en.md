@@ -56,7 +56,7 @@ tg-picker/
 | `launcher.py` | Thin root entry: calls `tgp.ui.launcher.main()` |
 | `tgp/ui/launcher.py` | **Unified launcher**: shows the mode-selection screen, then enters the chosen mode |
 | `tgp/ui/shell.py` | Shared workbench shell: top bar / sidebar / command bar / grid / action bar / status bar |
-| `tgp/ui/widgets.py` | Custom widgets: `PillButton`, `RailButton`, `EmptyState` |
+| `tgp/ui/widgets.py` | Custom widgets: `PillButton`, `EmptyState` |
 | `tgp/ui/card_renderer.py` | Thumbnail card rendering and info line |
 | `tgp/ui/virtual_grid.py` | Canvas virtualized thumbnail grid (reuses visible cells) |
 | `tgp/ui/dpi.py` | DPI scaling and default window geometry |

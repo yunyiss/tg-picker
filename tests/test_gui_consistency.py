@@ -121,30 +121,23 @@ def test_action_bar_layout_matches_between_modes(two_apps):
 
 @pytest.mark.gui
 def test_sidebar_switches_between_rail_and_full_panel(tk_root):
-    """两段式侧栏：展开=完整侧栏，收起=窄图标栏，两者互斥不叠加。"""
+    """单页侧栏：展开=完整面板，收起=窄条，两者互斥不叠加。"""
     i18n.set_language("zh")
     app = cp.CacheApp(tk_root)
     shell = app.shell
     assert shell.panel.winfo_manager() == "pack", "默认应展开完整侧栏"
-    assert shell.rail.winfo_manager() == "", "展开时不应再显示图标栏"
+    assert shell.rail.winfo_manager() == "", "展开时不应再显示窄条"
+    assert shell.panel_canvas.winfo_manager() == "pack", "侧栏内容应放在可滚动画布中"
 
     shell.toggle_sidebar()
     tk_root.update()
-    assert shell.panel.winfo_manager() == "", "收起后只应保留图标栏"
-    assert shell.rail.winfo_manager() == "pack", "收起时应显示图标栏"
+    assert shell.panel.winfo_manager() == "", "收起后只应保留窄条"
+    assert shell.rail.winfo_manager() == "pack", "收起时应显示窄条"
 
     shell.toggle_sidebar()
     tk_root.update()
     assert shell.panel.winfo_manager() == "pack", "再次点击应能重新展开"
-    assert shell.rail.winfo_manager() == "", "展开后图标栏必须整条移除"
-
-    # 收起状态下点第二个图标：应展开并切到对应 Tab
-    shell.toggle_sidebar()
-    tk_root.update()
-    shell.rail_buttons[1][0].invoke()
-    tk_root.update()
-    assert shell.panel.winfo_manager() == "pack"
-    assert shell.current_tab == 1
+    assert shell.rail.winfo_manager() == "", "展开后窄条必须整条移除"
     app._on_close()
 
 
@@ -316,19 +309,40 @@ def test_api_video_cell_has_tag_and_placeholder(tk_root):
 
 
 @pytest.mark.gui
-def test_sidebar_tabs_match(two_apps):
-    """两模式都用两个下划线 Tab 组织侧栏，且默认选中第一个。"""
+def test_sidebar_scrolls_to_bottom_when_window_is_short(tk_root):
+    """窗口变矮时侧栏内容不能被截断：内容高于可视区，且能滚到底。"""
+    i18n.set_language("zh")
+    app = cp.CacheApp(tk_root)
+    try:
+        app._toggle_more()                    # 展开高级项，确保内容足够长
+        tk_root.minsize(1, 1)
+        tk_root.geometry("1000x560")
+        tk_root.update()
+        shell = app.shell
+        shell.panel_canvas.update_idletasks()
+        bbox = shell.panel_canvas.bbox("all")
+        assert bbox is not None
+        assert bbox[3] > shell.panel_canvas.winfo_height(), "内容应高于可视区"
+        shell.panel_canvas.yview_moveto(1.0)
+        assert shell.panel_canvas.yview()[1] > 0.99, "应能滚动到最底部"
+    finally:
+        app._on_close()
+
+
+@pytest.mark.gui
+def test_sidebar_sections_match(two_apps):
+    """两模式都用单页分组侧栏，且分组顺序一致。"""
     cache_app, online_app = two_apps
     expected = {
-        cache_app: ("cache.tab.cache", "cache.tab.filter"),
-        online_app: ("online.tab.login", "online.tab.load"),
+        cache_app: ("cache.section.source", "cache.section.view"),
+        online_app: ("online.section.account", "online.section.load",
+                     "online.section.save"),
     }
     for app, keys in expected.items():
-        labels = [str(w.cget("text")) for w in app.shell.tab_labels]
+        labels = [str(w.cget("text")) for w in app.shell.section_labels]
         assert labels == [i18n.t(key) for key in keys], labels
-        assert len(app.shell.tab_frames) == 2
-        assert str(app.shell.tab_labels[0].cget("style")) == "TabOn.TLabel"
-        assert str(app.shell.tab_labels[1].cget("style")) == "Tab.TLabel"
+        assert len(app.shell.sections) == len(keys)
+        assert str(app.shell.section_labels[0].cget("style")) == "Section.TLabel"
 
 
 @pytest.mark.gui

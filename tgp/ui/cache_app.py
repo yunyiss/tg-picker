@@ -256,12 +256,10 @@ class CacheApp(LangMixin, GridNavMixin):
         # 工作台外壳：顶栏 / 左侧栏 / 右侧命令栏 + 网格 + 操作条 / 状态栏
         self.shell = build_shell(
             self, title_key="app.short_title", badge_key="app.cache_badge")
-        self.shell.build_tabs(self, [
-            ("cache.tab.cache", self._build_setup),
-            ("cache.tab.filter", self._build_toolbar),
+        self.shell.build_sections(self, [
+            ("cache.section.source", self._build_setup),
+            ("cache.section.view", self._build_toolbar),
         ])
-        self.shell.add_rail_item("grid", 0)     # 缓存与设置
-        self.shell.add_rail_item("sliders", 1)  # 筛选与选择
         self._build_commandbar(self.shell.commandbar)
         self._build_bottombar(self.shell.actionbar)
         self._build_grid(self.shell.grid_host)

@@ -33,7 +33,7 @@ tg-picker/
 │     ├─ icons.py                 自绘线性图标
 │     ├─ dpi.py                   DPI 换算与默认窗口尺寸
 │     ├─ shell.py                 工作台外壳（顶栏/侧栏/命令栏/网格/操作条）
-│     ├─ widgets.py               胶囊按钮、图标栏按钮、空状态
+│     ├─ widgets.py               胶囊按钮、空状态
 │     ├─ card_renderer.py         缩略图卡片绘制
 │     ├─ virtual_grid.py          Canvas 虚拟化缩略图网格
 │     ├─ viewer.py                两模式共用媒体查看器
@@ -70,7 +70,7 @@ tg-picker/
 | `launcher.py` | 根入口薄壳：调用 `tgp.ui.launcher.main()` |
 | `tgp/ui/launcher.py` | **统一启动入口**：先展示模式选择界面，再进入对应模式 |
 | `tgp/ui/shell.py` | 两模式共用工作台外壳：顶栏 / 侧栏 / 命令栏 / 网格区 / 操作条 / 状态栏 |
-| `tgp/ui/widgets.py` | 自绘控件：`PillButton`、`RailButton`、`EmptyState` |
+| `tgp/ui/widgets.py` | 自绘控件：`PillButton`、`EmptyState` |
 | `tgp/ui/card_renderer.py` | 缩略图卡片绘制与信息行 |
 | `tgp/ui/virtual_grid.py` | Canvas 虚拟化缩略图网格（可见项复用） |
 | `tgp/ui/viewer.py` | 两模式共用媒体查看器：缩放/平移、按需原图、进度/超时/取消、保存反馈 |

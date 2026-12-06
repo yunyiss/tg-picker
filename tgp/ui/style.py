@@ -128,14 +128,8 @@ def register_common(st: ttk.Style) -> None:
     # 模式标识（标题旁的小胶囊）：强调色的暗底 + 亮字，低调但一眼可辨
     st.configure("Badge.TLabel", background=ACCENT_DIM, foreground="#dbe7ff",
                  font=(FONT, 8, "bold"), padding=(8, 2))
-    # 两段式侧栏：窄图标栏 + 展开面板
+    # 两段式侧栏：窄条 + 单页滚动面板
     st.configure("Rail.TFrame", background=RAIL)
-    # 侧栏内的分区 Tab（参考图那种下划线 Tab）
-    st.configure("Tab.TLabel", background=PANEL, foreground=SUB, font=(FONT, 9))
-    st.configure("TabOn.TLabel", background=PANEL, foreground=FG,
-                 font=(FONT, 10, "bold"))
-    st.configure("TabLine.TFrame", background=ACCENT)
-    st.configure("TabLineOff.TFrame", background=PANEL)
     st.configure("Sub.TLabel", background=PANEL, foreground=SUB, font=(FONT, 9))
     st.configure("Hint.TLabel", background=PANEL, foreground=MUTED, font=(FONT, 8))
     st.configure("Status.TLabel", background=PANEL, foreground=SUB, font=(FONT, 8))

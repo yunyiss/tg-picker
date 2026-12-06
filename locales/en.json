@@ -65,8 +65,8 @@
   "cell.no_preview": "No preview",
   "cell.loading": "…",
 
-  "cache.tab.cache": "Cache",
-  "cache.tab.filter": "Filters",
+  "cache.section.source": "Data source",
+  "cache.section.view": "Filter & sort",
   "cache.setup.tdata_label": "tdata folder",
   "cache.setup.passcode_label": "Passcode",
   "cache.setup.hint": "Leave empty if unset · source tdata is read-only",
@@ -137,8 +137,9 @@
   "cache.dialog.confirm_save_bydate": "(Split into date subfolders)\n",
   "cache.dialog.too_large_warn": "Note: {n} item(s) exceed {size} and will fail to save (see the log file).",
 
-  "online.tab.login": "Sign in",
-  "online.tab.load": "Load",
+  "online.section.account": "Account",
+  "online.section.load": "Load",
+  "online.section.save": "Save settings",
   "online.login.hint": "Get api_id / api_hash from my.telegram.org first",
   "online.login.api_id": "api_id",
   "online.login.api_hash": "api_hash",

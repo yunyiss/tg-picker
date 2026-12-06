@@ -235,8 +235,8 @@ never scrolled past in the client).
 
 - The **Filter expression** in the command bar only filters **already loaded** items and
   never rescans the server; the syntax is the same as in cache mode.
-- **Name template** and **Skip previously saved files** live under **More settings** on the
-  sign-in page; a batch save asks before skipping historical duplicates.
+- **Name template** and **Skip previously saved files** live under the **Save settings**
+  section; a batch save asks before skipping historical duplicates.
 - The dedupe index is shared by both modes (`dedupe.json`): item identity includes the
   source, while the content digest is checked across sources.
 
