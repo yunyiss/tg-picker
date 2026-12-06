@@ -22,50 +22,28 @@ env/
 pip-*/
 pytest-of-*/
 
-# ---- 缓存挑选器的运行时产物（cache_picker.py / cache_source.py）----
-# 缩略图缓存：可删，重建约 15 秒
-cache_thumbs/
-# 缓存索引：删掉后下次会重新解密全部缓存
-cache_index.json
-# 视频抽帧临时目录（抽帧完即删）
-tmp_video/
-# 记住上次的 tdata 路径与偏好
-cache_config.json
+# ---- 数据目录（app_paths）----
+# 便携模式下的配置、缓存索引、缩略图、日志、会话与导出目录都落在 data/ 下
+data/
+# 数据目录位置选择（首次启动写入程序目录）
+app_location.json
 
-# ---- 语言偏好（两个工具共享）----
-language.json
-
-# ---- 在线挑选器的凭据与会话（tg_picker.py）—— 绝对不要外传 ----
-# api_id / api_hash / 手机号
+# ---- 凭据与会话兜底 ----
+# 正常位于数据目录；保留这些规则，避免旧版本或手工生成的散落文件被误提交
 config.json
-# Telethon 登录会话及其 SQLite 日志
 *.session
 *.session-journal
 *.session-wal
 *.session-shm
 
-# ---- 挑选/下载出来的媒体 ----
-# 在线挑选器的默认输出目录
-downloads/
-# 缓存挑选器的默认输出目录（中文界面 / 英文界面）
-挑选保存/
-picked/
-tg-scoop-output/
-
 # ---- 日志（任何工具都可能生成）----
 *.log
-# 无控制台启动时的报错日志目录（两个工具各一份）
 logs/
 
 # ---- 打包 / 构建产物（PyInstaller 等生成的发布包，不入库）----
 dist/
 build/
 ffmpeg-bin/
-
-# ---- 数据目录（app_paths：便携模式下运行时产物落在程序旁的 data/）----
-data/
-# 数据目录位置选择（首次启动写入程序目录）
-app_location.json
 
 # ---- 编辑器 / 系统 ----
 .vscode/
