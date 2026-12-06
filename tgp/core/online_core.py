@@ -17,6 +17,7 @@ import os
 import queue
 import re
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from telethon.tl.types import (
 
 from tgp import app_paths, ui_kit
 from tgp.core import secret_store
+from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui_kit import THUMB, unique_path
 
@@ -833,6 +835,7 @@ class Worker:
 
     async def download_items(self, items: list[MediaItem], out_dir: Path) -> None:
         """批量下载原件到 out_dir；逐个报进度，结束投递 download_done。"""
+        report = SaveReport("api")
         try:
             out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -842,27 +845,56 @@ class Worker:
             self.post("log", t("online.log.dl_start", n=total, out=out_dir))
             for idx, it in enumerate(items, 1):
                 if self.cancel.is_set():
+                    for rest in items[idx - 1:]:
+                        report.add(str(rest.msg_id), item_name(rest), "cancelled")
                     self.post("log", t("online.log.dl_cancel", ok=ok, left=total - idx + 1))
                     break
                 name = item_name(it)
+                started = time.monotonic()
                 self.post("progress", idx - 1, total, name)
                 try:
                     path = await self._download_one(it, out_dir)
                     ok += 1
+                    size = digest = None
+                    try:
+                        size = path.stat().st_size
+                        digest = SaveReport.sha256_file(path)
+                    except OSError:
+                        pass
+                    report.add(
+                        str(it.msg_id), name, "ok",
+                        output_path=str(path), size=size, sha256=digest,
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                    )
                     self.post("log", t("online.log.dl_item_ok",
                                        idx=idx, total=total, name=path.name))
                 except errors.FloodWaitError as exc:
                     fail += 1
+                    report.add(
+                        str(it.msg_id), name, "failed",
+                        error=f"FloodWait {exc.seconds}s",
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                    )
                     self.post("log", t("online.log.dl_item_flood",
                                        idx=idx, total=total, seconds=exc.seconds))
                 except Exception as exc:
                     fail += 1
+                    report.add(
+                        str(it.msg_id), name, "failed",
+                        error=f"{exc.__class__.__name__}: {exc}",
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                    )
                     self.post("log", t("online.log.dl_item_err", idx=idx, total=total,
                                        name=exc.__class__.__name__, exc=exc))
                 self.post("progress", idx, total, name)
                 await asyncio.sleep(0.35)  # 温和控速，避免触发限流
+            try:
+                report_path = report.write(out_dir)
+            except OSError:
+                report_path = None
             self.post("log", t("online.log.dl_done", ok=ok, fail=fail))
-            self.post("download_done", out_dir, ok, fail)
+            self.post("download_done", out_dir, ok, fail,
+                      str(report_path) if report_path is not None else None)
         except Exception as exc:
             self.post("log", t("online.log.dl_interrupted",
                                name=exc.__class__.__name__, exc=exc))
@@ -873,16 +905,38 @@ class Worker:
         """双击预览：把这一条原件下载到输出目录。"""
         path: Path | None = None
         err: str | None = None
+        report = SaveReport("api")
+        started = time.monotonic()
         try:
             out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             path = await self._download_one(it, out_dir)
+            size = digest = None
+            try:
+                size = path.stat().st_size
+                digest = SaveReport.sha256_file(path)
+            except OSError:
+                pass
+            report.add(
+                str(it.msg_id), item_name(it), "ok",
+                output_path=str(path), size=size, sha256=digest,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
             self.post("log", t("online.log.downloaded", path=path))
         except Exception as exc:
             err = f"{exc.__class__.__name__}: {exc}"
+            report.add(
+                str(it.msg_id), item_name(it), "failed", error=err,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
             self.post("log", t("online.log.dl_single_failed",
                                name=exc.__class__.__name__, exc=exc))
         finally:
+            try:
+                report_path = report.write(out_dir)
+            except OSError:
+                report_path = None
             self.post("single_done", it.msg_id,
-                      str(path) if path is not None else None, err)
+                      str(path) if path is not None else None, err,
+                      str(report_path) if report_path is not None else None)
             self.post("busy", False)

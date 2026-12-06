@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,6 +38,7 @@ from PIL import Image, ImageFile
 
 from tgp import paths
 from tgp.core import tdata_passcode
+from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui_kit import LOG_NAME, THUMB, oriented, unique_path
 
@@ -830,8 +832,13 @@ class MediaItem:
 
 def save_items(items, out_dir: Path, tdata: Path, passcode: str,
                by_date: bool = False, progress_cb=None,
-               cancel_event=None, reader: CacheReader | None = None):
-    """解密选中项并写出到 out_dir。返回 (成功, 失败)。"""
+               cancel_event=None, reader: CacheReader | None = None,
+               report: SaveReport | None = None):
+    """解密选中项并写出到 out_dir。返回 (成功, 失败)。
+
+    ``report`` 非空时逐条记录成功/失败；取消后尚未开始的项目记为 cancelled，
+    已完成的项目不回滚。
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     if reader is None:
@@ -840,15 +847,38 @@ def save_items(items, out_dir: Path, tdata: Path, passcode: str,
     total = len(items)
     for i, it in enumerate(items, 1):
         if cancel_event is not None and cancel_event.is_set():
+            if report is not None:
+                for rest in items[i - 1:]:
+                    report.add(str(rest.entry.rel), rest.name, "cancelled")
             break
+        started = time.monotonic()
         try:
-            export_one(it, out_dir, tdata, passcode, by_date=by_date, reader=reader)
+            path = export_one(it, out_dir, tdata, passcode,
+                              by_date=by_date, reader=reader)
             ok += 1
+            if report is not None:
+                size = digest = None
+                try:
+                    size = path.stat().st_size
+                    digest = SaveReport.sha256_file(path)
+                except OSError:
+                    pass
+                report.add(
+                    str(it.entry.rel), it.name, "ok",
+                    output_path=str(path), size=size, sha256=digest,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
         except Exception as exc:
             fail += 1
             # 逐条留痕：状态栏只有汇总数字，这里记下"是哪条、为什么失败"
             _log.warning("保存失败：%s：%s: %s",
                          it.name, exc.__class__.__name__, exc)
+            if report is not None:
+                report.add(
+                    str(it.entry.rel), it.name, "failed",
+                    error=f"{exc.__class__.__name__}: {exc}",
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
         if progress_cb is not None:
             progress_cb(i, total, it.name)
     return ok, fail

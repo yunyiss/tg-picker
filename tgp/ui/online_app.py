@@ -41,6 +41,7 @@ from tgp.core.online_core import (
     resolve_proxy_text,
     save_config,
 )
+from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
@@ -49,6 +50,7 @@ from tgp.ui.dpi import scale, shared_font
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin
+from tgp.ui.report_window import ReportWindow
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (
     ACCENT,
@@ -705,9 +707,15 @@ class App(LangMixin, GridNavMixin):
         if not sel:
             messagebox.showinfo(_app_title(), t("online.dialog.nothing_selected"))
             return
+        self._start_download(sel)
+
+    def _start_download(self, items: list[MediaItem]) -> None:
+        """启动一次批量下载；on_download 与报告窗口的失败重试共用。"""
+        if self.busy or not items:
+            return
         out = self.e_out.get().strip() or str(DEFAULT_OUT)
         self.set_busy(True)
-        self.worker.submit(self.worker.download_items(sel, Path(out)),
+        self.worker.submit(self.worker.download_items(items, Path(out)),
                            label=t("online.task.download"))
 
     def on_cancel(self) -> None:
@@ -1343,14 +1351,42 @@ class App(LangMixin, GridNavMixin):
         self.set_status("online.status.downloading", done=done, total=total, name=name)
 
     def _msg_download_done(self, msg: tuple) -> None:
-        """下载完成：提示结果。"""
-        _, _out, ok, fail = msg
+        """下载完成：提示结果并打开本次保存报告。"""
+        _, _out, ok, fail, *rest = msg
+        report_path = rest[0] if rest else None
         self.pb.configure(value=100)
         self.set_status("online.status.done", ok=ok, fail=fail)
+        if report_path:
+            self._show_report(Path(report_path))
+
+    def _show_report(self, path: Path) -> None:
+        """打开报告窗口；读取失败时静默忽略。"""
+        try:
+            report = SaveReport.load(path)
+        except Exception:
+            return
+        previous = getattr(self, "_report_window", None)
+        if previous is not None:
+            try:
+                previous.destroy()
+            except tk.TclError:
+                pass
+        self._report_window = ReportWindow(
+            self.root, report, on_retry=self._retry_download)
+
+    def _retry_download(self, item_ids: list[str]) -> None:
+        """从报告窗口重试失败项；按 msg_id 映射回当前列表。"""
+        by_id = {str(it.msg_id): it for it in self.items}
+        items = [by_id[i] for i in item_ids if i in by_id]
+        if items:
+            self._start_download(items)
 
     def _msg_single_done(self, msg: tuple) -> None:
         """单条保存结果：查看器还开着时，直接在查看器内提示成功/失败。"""
-        _, _msg_id, path, err = msg
+        _, _msg_id, path, err, *rest = msg
+        report_path = rest[0] if rest else None
+        if report_path:
+            self.log(t("report.saved", path=report_path))
         viewer = self.viewer
         if viewer is None:
             return

@@ -243,5 +243,18 @@
   "cs.err_passcode_wrong": "本地密码不正确，或 tdata 数据已损坏。请确认密码后重试",
   "cs.err_passcode_unsupported": "该 tdata 使用了当前版本不支持的密码格式（{kdf}）",
   "cs.err_too_large": "文件过大，已跳过：{name}",
-  "cs.progress_parse": "解析缓存 {i}/{total}"
+  "cs.progress_parse": "解析缓存 {i}/{total}",
+
+  "report.title": "保存报告",
+  "report.summary": "来源：{source}　成功 {ok}　失败 {fail}　取消 {cancelled}",
+  "report.source_cache": "本地缓存",
+  "report.source_api": "API",
+  "report.status_ok": "成功",
+  "report.status_failed": "失败",
+  "report.status_cancelled": "已取消",
+  "report.retry_failed": "重试失败项（{n}）",
+  "report.open_dir": "打开所在目录",
+  "report.close": "关闭",
+  "report.open_failed": "无法打开目录，已复制路径到剪贴板",
+  "report.saved": "已生成保存报告：{path}"
 }

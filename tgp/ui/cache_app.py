@@ -47,6 +47,7 @@ from tgp.core.cache_service import (
     save_config,
 )
 from tgp.core.cache_source import MediaItem, export_one, save_items
+from tgp.core.save_report import SaveReport
 from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
@@ -54,6 +55,7 @@ from tgp.ui.card_renderer import CardRenderer, info_parts
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin
+from tgp.ui.report_window import ReportWindow
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
     ACCENT,
@@ -1486,14 +1488,36 @@ class CacheApp(LangMixin, GridNavMixin):
         def work():
             dest = None
             err = None
+            report = SaveReport("cache")
+            started = time.monotonic()
             try:
                 dest = export_one(it, Path(out), tdata, passcode, reader=self.reader)
+                size = digest = None
+                try:
+                    size = dest.stat().st_size
+                    digest = SaveReport.sha256_file(dest)
+                except OSError:
+                    pass
+                report.add(
+                    str(it.entry.rel), it.name, "ok",
+                    output_path=str(dest), size=size, sha256=digest,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
             except Exception as exc:
                 err = f"{exc.__class__.__name__}: {exc}"
+                report.add(
+                    str(it.entry.rel), it.name, "failed", error=err,
+                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                )
             finally:
                 self._exporting = False
 
-            self.ui_q.put(("export", str(dest) if dest else None, err))
+            try:
+                report_path = report.write(Path(out))
+            except OSError:
+                report_path = None
+            self.ui_q.put(("export", str(dest) if dest else None, err,
+                           str(report_path) if report_path is not None else None))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1608,7 +1632,6 @@ class CacheApp(LangMixin, GridNavMixin):
         if not out:
             messagebox.showwarning(_app_title(), t("cache.dialog.no_out_dir"))
             return
-        tdata = Path(self.e_tdata.get().strip())
         by_rel = {str(it.entry.rel): it for it in self.all_items}
         items = [by_rel[r] for r in self.selected if r in by_rel]
         if not items:
@@ -1625,13 +1648,24 @@ class CacheApp(LangMixin, GridNavMixin):
                               size=human_size(cs.MAX_DECRYPT_BYTES))
         if not messagebox.askyesno(_app_title(), msg):
             return
+        self._start_save(items)
 
+    def _start_save(self, items: list[MediaItem]) -> None:
+        """启动一次批量保存；on_save 与报告窗口的失败重试共用。"""
+        if self.busy or self._exporting or not items:
+            return
+        out = self.e_out.get().strip()
+        if not out:
+            messagebox.showwarning(_app_title(), t("cache.dialog.no_out_dir"))
+            return
+        tdata = Path(self.e_tdata.get().strip())
+        passcode = self.e_pass.get()
+        by_date = bool(self.v_bydate.get())
         self.busy = True
         self.set_busy(True)
         self._show_progress(0)
-        passcode = self.e_pass.get()
-        by_date = bool(self.v_bydate.get())
         self.cancel.clear()
+        report = SaveReport("cache")
 
         def work():
             try:
@@ -1639,9 +1673,14 @@ class CacheApp(LangMixin, GridNavMixin):
                 ok, fail = save_items(
                     items, Path(out), tdata, passcode, by_date=by_date,
                     progress_cb=lambda d, tot, n: self.ui_q.put(("save_progress", d, tot, n)),
-                    cancel_event=self.cancel, reader=reader,
+                    cancel_event=self.cancel, reader=reader, report=report,
                 )
-                self.ui_q.put(("save_done", Path(out), ok, fail))
+                try:
+                    report_path = report.write(Path(out))
+                except OSError:
+                    report_path = None
+                self.ui_q.put(("save_done", Path(out), ok, fail,
+                               str(report_path) if report_path is not None else None))
             except Exception as exc:  # pragma: no cover
                 # 只报错即可：load_error 分支已复位 busy，再补一条 save_done
                 # 会导致连弹两个对话框（且后者用成功文案）。
@@ -1729,7 +1768,7 @@ class CacheApp(LangMixin, GridNavMixin):
 
     def _msg_export(self, msg: tuple) -> None:
         """单条导出结果：成功只在状态栏给出完整路径，失败弹错误框。"""
-        _, path, err = msg
+        _, path, err, *_rest = msg
         report, self._export_report = self._export_report, None
         if err:
             messagebox.showerror(_app_title(), t("cache.dialog.export_failed", err=err))
@@ -1749,8 +1788,9 @@ class CacheApp(LangMixin, GridNavMixin):
         self.set_status("cache.status.saving", done=done, total=total, name=name)
 
     def _msg_save_done(self, msg: tuple) -> None:
-        """保存完成：提示结果并记住本次保存选项。"""
-        _, out, ok, fail = msg
+        """保存完成：提示结果、记住选项，并打开本次保存报告。"""
+        _, out, ok, fail, *rest = msg
+        report_path = rest[0] if rest else None
         self.busy = False
         self.set_busy(False)
         self._hide_progress()
@@ -1760,6 +1800,30 @@ class CacheApp(LangMixin, GridNavMixin):
         save_config({"out_dir": str(out), "kind": self.v_kind.get(),
                      "sort": self.v_sort.get(), "by_date": bool(self.v_bydate.get()),
                      "formats": [e for e, v in self.v_formats.items() if v.get()]})
+        if report_path:
+            self._show_report(Path(report_path))
+
+    def _show_report(self, path: Path) -> None:
+        """打开报告窗口；读取失败时静默忽略（报告不是主流程必需）。"""
+        try:
+            report = SaveReport.load(path)
+        except Exception:
+            return
+        previous = getattr(self, "_report_window", None)
+        if previous is not None:
+            try:
+                previous.destroy()
+            except tk.TclError:
+                pass
+        self._report_window = ReportWindow(
+            self.root, report, on_retry=self._retry_save)
+
+    def _retry_save(self, item_ids: list[str]) -> None:
+        """从报告窗口重试失败项；按相对路径映射回当前列表。"""
+        by_rel = {str(it.entry.rel): it for it in self.all_items}
+        items = [by_rel[i] for i in item_ids if i in by_rel]
+        if items:
+            self._start_save(items)
 
     # ------------------------- 状态栏 -------------------------
     def set_status_error(self, key: str, detail: str) -> None:

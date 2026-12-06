@@ -5,14 +5,17 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
 
 from tgp.core import cache_service as csvc
 from tgp.core import cache_source as cs
+from tgp.core.save_report import SaveReport
 from tgp.ui import cache_app as cp
 
 
@@ -206,6 +209,37 @@ def test_export_one_failure_leaves_no_partial_file(tmp_path: Path):
     with pytest.raises(OSError):
         cs.export_one(item, out, Path("tdata"), "", reader=_FailingReader())
     assert list(out.iterdir()) == [], "失败时不应留下半截文件或 .part"
+
+
+def test_save_items_records_report_for_ok_and_cancelled(tmp_path: Path):
+    """批量保存逐条写报告；取消后未开始的项目标记 cancelled。"""
+    src = tmp_path / "src"
+    src.write_bytes(b"encrypted")
+    entry = cs.CacheEntry(
+        cache_path=src, rel="cache/src", label="cache", mtime=1.0, enc_size=9)
+    item = cs.MediaItem(entry=entry, name="x.jpg")
+
+    class _Reader:
+        def iter_decrypted(self, _path: Path, chunk_size: int = 1 << 20):
+            yield b"hello"
+
+    out = tmp_path / "out"
+    report = SaveReport("cache")
+    ok, fail = cs.save_items(
+        [item], out, tmp_path, "", reader=_Reader(), report=report)
+    assert (ok, fail) == (1, 0)
+    assert report.ok_count == 1
+    assert (out / "x.jpg").read_bytes() == b"hello"
+    assert report.entries[0].sha256 == hashlib.sha256(b"hello").hexdigest()
+
+    cancel = threading.Event()
+    cancel.set()
+    cancelled = SaveReport("cache")
+    ok, fail = cs.save_items(
+        [item], out, tmp_path, "", reader=_Reader(), report=cancelled,
+        cancel_event=cancel)
+    assert (ok, fail) == (0, 0)
+    assert cancelled.entries[0].status == "cancelled"
 
 
 def test_clean_cache_removes_only_cache_artifacts(tmp_path, monkeypatch):

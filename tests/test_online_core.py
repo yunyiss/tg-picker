@@ -15,6 +15,7 @@ import pytest
 from PIL import Image
 
 from tgp.core import online_core as oc
+from tgp.core.save_report import SaveReport
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,6 +70,25 @@ def _photo(size: int | None = None, kind: str = "photo") -> oc.MediaItem:
         msg_id=1, date=datetime.datetime(2026, 10, 10), kind=kind,
         size=size, file_name=None, mime="image/jpeg", msg=object(),
     )
+
+
+def test_download_items_writes_save_report(tmp_path) -> None:
+    """批量下载结束后应生成 manifest，并随 download_done 回传路径。"""
+    data = b"hello"
+    worker = oc.Worker(queue.Queue())
+    try:
+        worker.client = _FakeClient(data)
+        asyncio.run(worker.download_items([_photo(size=len(data))], tmp_path))
+    finally:
+        worker.shutdown()
+    messages = list(worker.ui_q.queue)
+    done = next(m for m in messages if m[0] == "download_done")
+    assert done[2] == 1 and done[3] == 0
+    assert done[4] is not None
+    report = SaveReport.load(Path(done[4]))
+    assert report.source == "api"
+    assert report.ok_count == 1
+    assert report.entries[0].sha256 is not None
 
 
 def test_fetch_original_rejects_oversized_by_metadata() -> None:

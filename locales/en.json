@@ -243,5 +243,18 @@
   "cs.err_passcode_wrong": "The local passcode is incorrect, or the tdata is corrupted. Check the passcode and try again.",
   "cs.err_passcode_unsupported": "This tdata uses a passcode format not supported by this version ({kdf}).",
   "cs.err_too_large": "File too large, skipped: {name}",
-  "cs.progress_parse": "Parsing cache {i}/{total}"
+  "cs.progress_parse": "Parsing cache {i}/{total}",
+
+  "report.title": "Save report",
+  "report.summary": "Source: {source}   OK {ok}   Failed {fail}   Cancelled {cancelled}",
+  "report.source_cache": "Local cache",
+  "report.source_api": "API",
+  "report.status_ok": "OK",
+  "report.status_failed": "Failed",
+  "report.status_cancelled": "Cancelled",
+  "report.retry_failed": "Retry failed ({n})",
+  "report.open_dir": "Open folder",
+  "report.close": "Close",
+  "report.open_failed": "Could not open the folder; path copied to clipboard",
+  "report.saved": "Save report: {path}"
 }
