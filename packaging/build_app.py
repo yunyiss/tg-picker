@@ -83,6 +83,7 @@ def main() -> int:
         # 同时给出许可证文本与"如何获取/重建对应源码"的说明（见 THIRD-PARTY-NOTICES.txt）
         "--add-data", f"{ROOT / 'LICENSE'}{sep}.",
         "--add-data", f"{ROOT / 'THIRD-PARTY-NOTICES.txt'}{sep}.",
+        "--add-data", f"{ROOT / 'licenses'}{sep}licenses",
     ]
     # Linux：CI 用的 CPython（actions/setup-python）是**未 strip** 的构建，随包的
     # libpython3.13.so.1.0 实测 30.7MB（含 .symtab/.debug_info/.debug_line/.debug_str），

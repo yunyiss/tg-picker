@@ -17,6 +17,7 @@ def test_build_bundles_license_and_third_party_notices():
     script = (ROOT / "packaging" / "build_app.py").read_text(encoding="utf-8")
     assert "'LICENSE'" in script, "build_app.py 应把 LICENSE 打进包里"
     assert "'THIRD-PARTY-NOTICES.txt'" in script, "build_app.py 应把第三方声明打进包里"
+    assert "'licenses'" in script, "build_app.py 应把完整第三方许可文本打进包里"
 
 
 def test_third_party_notices_covers_bundled_ffmpeg():
@@ -26,6 +27,26 @@ def test_third_party_notices_covers_bundled_ffmpeg():
     assert "ffmpeg.org" in notice, "应给出 ffmpeg 源码获取地址"
     assert "build_ffmpeg.sh" in notice, "应说明如何用仓库里的配方重建同一份二进制"
     assert (ROOT / "LICENSE").is_file(), "仓库根应有 LICENSE（会随包分发）"
+
+
+def test_bundled_license_texts_exist():
+    """发布包随附的完整许可文本必须真实存在，不能只有名称/链接。"""
+    licenses = ROOT / "licenses"
+    assert licenses.is_dir(), "应有 licenses/ 目录"
+    for name in (
+        "Python-LICENSE.txt",
+        "Tcl-LICENSE.txt",
+        "Tk-LICENSE.txt",
+        "Pillow-LICENSE.txt",
+        "pycryptodome-LICENSE.rst",
+        "argon2-cffi-LICENSE.txt",
+        "Telethon-LICENSE.txt",
+        "PySocks-LICENSE.txt",
+        "python-socks-LICENSE.txt",
+        "LGPL-2.1.txt",
+        "Apache-2.0.txt",
+    ):
+        assert (licenses / name).is_file(), f"缺少许可文本：{name}"
 
 
 def test_build_collects_pillow_tk_bridge():

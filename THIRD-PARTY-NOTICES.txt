@@ -14,7 +14,8 @@ licensed — see `LICENSE` (which is bundled alongside this file).
   decoders, mov/matroska/avi demuxers, image2/image2pipe muxers, and the scale
   filter). It is used only to extract a single video frame for thumbnails.
 - License: LGPL v2.1 or later. The build does **not** enable GPL components.
-  Full text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+  Full text is bundled at `licenses/LGPL-2.1.txt`
+  (also available at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
 - Corresponding source: https://ffmpeg.org/download.html (release 7.1)
 - Reproducing / modifying the bundled binary: the exact configure recipe and the
   build script used are part of this project's repository —
@@ -35,15 +36,26 @@ licensed — see `LICENSE` (which is bundled alongside this file).
 3) Python runtime and third-party libraries
 --------------------------------------------------------------------------
 The bundle contains the Python runtime plus the libraries below (see
-`requirements.txt`). License metadata as reported by PyPI at build time:
+`requirements.txt`). Full license texts are bundled under `licenses/`:
 
-- Pillow — MIT-CMU
-- pycryptodome — BSD, Public Domain
-- argon2-cffi — MIT
-- argon2-cffi-bindings — MIT
-- cffi — MIT
-- Telethon — MIT
-- PySocks — BSD
-- python-socks — Apache-2.0
+- Python runtime — PSF License — `licenses/Python-LICENSE.txt`
+- Tcl/Tk — BSD-style — `licenses/Tcl-LICENSE.txt`, `licenses/Tk-LICENSE.txt`
+- OpenSSL (bundled by Python/PyInstaller) — Apache-2.0 — `licenses/Apache-2.0.txt`
+- PyInstaller bootloader — GPL-2.0 with bootloader exception —
+  `licenses/PyInstaller-COPYING.txt`
+- Pillow — MIT-CMU — `licenses/Pillow-LICENSE.txt`
+- pycryptodome — BSD, Public Domain — `licenses/pycryptodome-LICENSE.rst`
+- argon2-cffi — MIT — `licenses/argon2-cffi-LICENSE.txt`
+- argon2-cffi-bindings — MIT — `licenses/argon2-cffi-bindings-LICENSE.txt`
+- cffi — MIT — `licenses/cffi-LICENSE.txt`
+- pycparser — BSD — `licenses/pycparser-LICENSE.txt`
+- Telethon — MIT — `licenses/Telethon-LICENSE.txt`
+- PySocks — BSD — `licenses/PySocks-LICENSE.txt`
+- python-socks — Apache-2.0 — `licenses/python-socks-LICENSE.txt`
+- pyaes — MIT — `licenses/pyaes-LICENSE.txt`
+- rsa — Apache-2.0 — `licenses/rsa-LICENSE.txt`
+- pyasn1 — BSD — `licenses/pyasn1-LICENSE.rst`
 
-License texts are available from each project's PyPI page / repository.
+Upstream project pages are listed in `requirements.txt` and each project's
+PyPI metadata; the bundled files above are the authoritative license texts
+for the distributed binary.

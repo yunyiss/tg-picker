@@ -52,6 +52,11 @@ python -m venv .venv
 
 然后双击 **`run.cmd`** 启动，在模式选择界面选一个：
 
+> **Linux / macOS 源码运行**：用 `python3 -m venv .venv` 创建环境，
+> `source .venv/bin/activate` 激活后安装依赖，再执行 `python launcher.py`。
+> Linux 需要系统提供 Tk（Debian/Ubuntu：`sudo apt install python3-tk`）。
+> 发行包解压后直接运行可执行文件 `tg-picker`（Windows 为 `tg-picker.exe`）。
+
 | 我想…… | 选择模式 | 说明 |
 |---|---|---|
 | 挑选我**已经在 Telegram 里看过**的图 | **本地缓存模式** | 首次自动探测 `tdata`，也可手动选；**无需登录任何东西** |

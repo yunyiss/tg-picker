@@ -21,10 +21,21 @@ tg-picker/
 │  ├─ core/
 │  │  ├─ cache_source.py          缓存解密/索引/缩略图/保存
 │  │  ├─ cache_service.py         缓存服务层（扫描/清理/配置）
-│  │  └─ online_core.py           API 核心（Worker/Prompter/命名/代理）
+│  │  ├─ online_core.py           API 核心（Worker/Prompter/命名/代理）
+│  │  ├─ secret_store.py          Windows DPAPI 凭据加解密
+│  │  └─ tdata_passcode.py        Telegram 7.3.1 KD2 本地密码适配
 │  └─ ui/
 │     ├─ lang.py                  语言机制（LangMixin）
 │     ├─ style.py                 共用色板与 ttk 样式
+│     ├─ icons.py                 自绘线性图标
+│     ├─ dpi.py                   DPI 换算与默认窗口尺寸
+│     ├─ shell.py                 工作台外壳（顶栏/侧栏/命令栏/网格/操作条）
+│     ├─ widgets.py               胶囊按钮、图标栏按钮、空状态
+│     ├─ card_renderer.py         缩略图卡片绘制
+│     ├─ virtual_grid.py          Canvas 虚拟化缩略图网格
+│     ├─ viewer.py                两模式共用媒体查看器
+│     ├─ grid_focus.py            网格键盘焦点与按键分发
+│     ├─ image_cache.py           查看器原图/预览 LRU 缓存
 │     ├─ firstrun.py              首次数据位置选择
 │     ├─ launcher.py              模式选择
 │     ├─ cache_app.py             本地缓存模式 GUI
@@ -56,6 +67,9 @@ tg-picker/
 | `tgp/ui/widgets.py` | 自绘控件：`PillButton`、`RailButton`、`EmptyState` |
 | `tgp/ui/card_renderer.py` | 缩略图卡片绘制与信息行 |
 | `tgp/ui/virtual_grid.py` | Canvas 虚拟化缩略图网格（可见项复用） |
+| `tgp/ui/viewer.py` | 两模式共用媒体查看器：缩放/平移、按需原图、进度/超时/取消、保存反馈 |
+| `tgp/ui/grid_focus.py` | 网格键盘焦点模型与按键分发 |
+| `tgp/ui/image_cache.py` | 查看器原图/预览 LRU 缓存 |
 | `tgp/ui/dpi.py` | DPI 换算与默认窗口尺寸 |
 | `tgp/ui/icons.py` | 统一线性图标绘制 |
 | `tgp/ui/cache_app.py` | **本地缓存模式** GUI（方法①） |
@@ -75,6 +89,7 @@ tg-picker/
 | `tests/` | pytest 测试套件（详见「六、运行测试」） |
 | `LICENSE` | MIT 许可 + 第三方代码标注 + 免责声明 |
 | `THIRD-PARTY-NOTICES.txt` | 发布包内第三方声明：内置裁剪版 ffmpeg 的 LGPL 许可、源码地址与重建配方（随包分发） |
+| `licenses/` | 随包分发的完整第三方许可文本（Python、Tcl/Tk、OpenSSL、Pillow、Telethon 等） |
 | `CHANGELOG.md` | 变更记录（中文） |
 | `README.md` / `README.en.md` | 面向使用者的说明（中 / 英） |
 | `DEVELOPMENT.md` / `DEVELOPMENT.en.md` | 本文档（开发说明，中 / 英） |
@@ -124,7 +139,7 @@ locales/en.json     英文（键集合与 zh.json 严格一致）
 代码里取词统一走 `i18n.t("键名", 参数=值)`：
 
 ```python
-from i18n import t
+from tgp.i18n import t
 self.b_save.configure(text=t("cache.bottom.save_n", n=3))   # → 保存选中（3）
 ```
 

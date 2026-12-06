@@ -7,7 +7,7 @@
 新增一种语言：
     1. 复制 ``locales/zh.json`` 为 ``locales/<code>.json``，逐条翻译（**键不要改**）；
     2. 在下面的 ``LANGUAGES`` 里登记 ``<code>`` 与它的显示名；
-    3. 运行 ``_selftest_i18n.py`` 校验键集合与占位符一致。
+    3. 运行 ``tests/test_i18n.py`` 校验键集合与占位符一致。
 
 本模块不依赖任何第三方库。
 
