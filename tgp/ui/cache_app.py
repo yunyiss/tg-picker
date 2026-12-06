@@ -57,7 +57,8 @@ from tgp.ui.card_renderer import CardRenderer, info_parts
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin, filter_error_text
-from tgp.ui.report_window import ReportWindow
+from tgp.ui.log_drawer import LogDrawer
+from tgp.ui.report_window import ReportWindow, report_log_lines
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
     ACCENT,
@@ -241,6 +242,7 @@ class CacheApp(LangMixin, GridNavMixin):
         self._pump_job = None
         self._exporting = False       # 单条导出的重入保护
         self._export_report = None    # 单条导出完成后的回调（查看器内反馈用）
+        self._last_report_path: Path | None = None   # 最近一份保存报告（按需查看）
         self.viewer: MediaViewer | None = None   # 当前打开的查看器（同一时刻只留一个）
         self._viewer_images = ImageCache()       # 关闭查看器后仍保留最近几张原图
 
@@ -337,6 +339,7 @@ class CacheApp(LangMixin, GridNavMixin):
             if cell.get("tag_txt") is not None:
                 self._canvas_cfg(cell, "tag_txt", text=t("cell.video_tag"))
         self._sync_more_button()           # 「更多设置 / 收起设置」
+        self.log_drawer.sync_button()      # 日志抽屉按钮
         self.l_empty.set_text(
             title=t("cache.empty_title"), desc=t("cache.empty_desc"),
             action=t("cache.empty_action"))
@@ -500,8 +503,14 @@ class CacheApp(LangMixin, GridNavMixin):
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x")
         self.command_row = row
+        self.log_drawer = LogDrawer(self, self.shell.logbar, row)
+        self.b_report = self._T(
+            PillButton(row, variant="secondary", font_size=9, padx=12, pady=5,
+                       state="disabled", command=self.on_view_report),
+            "report.view")
+        self.b_report.pack(side="left", padx=(6, 0))
         self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.search_label").pack(side="left")
+                "cache.toolbar.search_label").pack(side="left", padx=(8, 0))
         self._T(PillButton(row, variant="ghost", font_size=9,
                            padx=10, pady=5, command=self.on_clear_search),
                 "cache.toolbar.clear_search").pack(side="right")
@@ -1542,18 +1551,22 @@ class CacheApp(LangMixin, GridNavMixin):
         if not out:
             messagebox.showwarning(_app_title(), t("cache.dialog.no_out_dir"))
             return
-        if not messagebox.askyesno(
-            _app_title(), t("cache.dialog.confirm_export", out=out,
-                            name=output_name(it, self.e_name_tpl.get().strip()))
+        name_template = self.e_name_tpl.get().strip()
+        name = output_name(it, name_template)
+        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
+        if dedupe is not None and dedupe.is_known("cache", it.entry.rel, it.size):
+            if not messagebox.askyesno(
+                _app_title(), t("dedupe.confirm_single", out=out, name=name)
+            ):
+                return
+        elif not messagebox.askyesno(
+            _app_title(), t("cache.dialog.confirm_export", out=out, name=name)
         ):
             return
         self._exporting = True
         self._export_report = on_done
         tdata = Path(self.e_tdata.get().strip())
         passcode = self.e_pass.get()
-        name_template = self.e_name_tpl.get().strip()
-        name = output_name(it, name_template)
-        dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
         self.set_status("cache.status.exporting", name=name)
 
         def work():
@@ -1857,14 +1870,18 @@ class CacheApp(LangMixin, GridNavMixin):
         self.set_status_error(title_key, detail)
 
     def _msg_export(self, msg: tuple) -> None:
-        """单条导出结果：成功只在状态栏给出完整路径，失败弹错误框。"""
-        _, path, err, *_rest = msg
+        """单条导出结果：状态栏与日志抽屉反馈，失败弹错误框。"""
+        _, path, err, *rest = msg
+        report_path = rest[0] if rest else None
         report, self._export_report = self._export_report, None
         if err:
             messagebox.showerror(_app_title(), t("cache.dialog.export_failed", err=err))
             self.set_status("cache.status.export_failed")
         else:
             self.set_status("cache.status.export_done", path=path)
+        self.log(self.l_status.cget("text"))
+        if report_path:
+            self._log_report(Path(report_path))
         if report is not None:
             try:
                 report(not bool(err), str(path) if path else (err or ""))
@@ -1893,13 +1910,38 @@ class CacheApp(LangMixin, GridNavMixin):
         else:
             key = "cache.status.save_done"
         self.set_status(key, ok=ok, fail=fail, skipped=skipped)
+        self.log(self.l_status.cget("text"))
         save_config({"out_dir": str(out), "kind": self.v_kind.get(),
                      "sort": self.v_sort.get(), "by_date": bool(self.v_bydate.get()),
                      "name_template": self.e_name_tpl.get().strip(),
                      "dedupe": bool(self.v_dedupe.get()),
                      "formats": [e for e, v in self.v_formats.items() if v.get()]})
         if report_path:
-            self._show_report(Path(report_path))
+            self._log_report(Path(report_path), open_drawer=True)
+
+    def _log_report(self, path: Path, *, open_drawer: bool = False) -> None:
+        """把报告写进日志抽屉；需要重试时再点「查看报告」打开窗口。"""
+        self._last_report_path = path
+        self.b_report.configure(state="normal")
+        try:
+            report = SaveReport.load(path)
+        except Exception:
+            self.log(t("report.saved", path=path))
+            return
+        for line in report_log_lines(report):
+            self.log(line)
+        self.log(t("report.saved", path=path))
+        if open_drawer:
+            self.log_drawer.set_open(True)
+
+    def on_view_report(self) -> None:
+        """按需打开最近一份保存报告（失败项可在这里重试）。"""
+        if self._last_report_path is not None:
+            self._show_report(self._last_report_path)
+
+    def log(self, text: str) -> None:
+        """向日志抽屉追加一行。"""
+        self.log_drawer.log(text)
 
     def _show_report(self, path: Path) -> None:
         """打开报告窗口；读取失败时静默忽略（报告不是主流程必需）。"""

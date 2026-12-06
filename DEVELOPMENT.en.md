@@ -22,10 +22,15 @@ tg-picker/
 │  ├─ core/
 │  │  ├─ cache_source.py          cache decryption/index/thumbnails/saving
 │  │  ├─ cache_service.py         cache service layer (scan/clean/config)
-│  │  └─ online_core.py           API core (Worker/Prompter/naming/proxy)
+│  │  ├─ online_core.py           API core (Worker/Prompter/naming/proxy)
+│  │  ├─ naming.py                output name template rendering
+│  │  ├─ filters.py               filter-expression parsing and matching
+│  │  ├─ dedupe.py                save-history index (identity + SHA-256)
+│  │  └─ secret_store.py          Windows DPAPI credential encryption
 │  └─ ui/
 │     ├─ lang.py                  language mechanism (LangMixin)
 │     ├─ style.py                 shared palette and ttk styles
+│     ├─ log_drawer.py            shared log drawer (drag height, report display)
 │     ├─ firstrun.py              first-run data-location chooser
 │     ├─ launcher.py              mode selection
 │     ├─ cache_app.py             local cache mode GUI
@@ -51,6 +56,9 @@ tg-picker/
 | `tgp/core/cache_source.py` | Cache decryption and reading (TDEF, index, thumbnail cache, frame extraction, output-format filter) |
 | `tgp/core/cache_service.py` | Cache service layer: path constants, `load_cache()`, cache cleaning, config I/O |
 | `tgp/core/online_core.py` | API core: media detection/naming/proxy, `Worker`/`Prompter`, session hardening, config I/O with DPAPI-encrypted secrets |
+| `tgp/core/naming.py` | Output name template: placeholder substitution, size formatting, Windows filename sanitizing |
+| `tgp/core/filters.py` | Filter expression: parse/validate `size/date/kind/ext/name` and match items |
+| `tgp/core/dedupe.py` | Save-history index: identity key + SHA-256, atomic persistence, skip/record on save |
 | `tgp/core/secret_store.py` | Windows DPAPI credential encryption; passthrough elsewhere (file permissions apply) |
 | `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 local-passcode support (Argon2id/scrypt); legacy format stays in tg-scoop |
 | `launcher.py` | Thin root entry: calls `tgp.ui.launcher.main()` |
@@ -59,6 +67,7 @@ tg-picker/
 | `tgp/ui/widgets.py` | Custom widgets: `PillButton`, `EmptyState` |
 | `tgp/ui/card_renderer.py` | Thumbnail card rendering and info line |
 | `tgp/ui/virtual_grid.py` | Canvas virtualized thumbnail grid (reuses visible cells) |
+| `tgp/ui/log_drawer.py` | Shared log drawer: show/hide, drag height, save reports and failure lines |
 | `tgp/ui/dpi.py` | DPI scaling and default window geometry |
 | `tgp/ui/icons.py` | Shared line-icon drawing |
 | `tgp/ui/cache_app.py` | **Local cache mode** GUI (method ①) |

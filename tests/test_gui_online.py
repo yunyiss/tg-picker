@@ -254,6 +254,32 @@ def test_online_double_click_confirms_before_download(tk_root, monkeypatch):
 
 
 @pytest.mark.gui
+def test_single_save_prompts_when_already_saved(tk_root, monkeypatch):
+    """API 单条保存也要做去重提示，不能静默再存一份。"""
+    app = tp.App(tk_root)
+    item = tp.MediaItem(msg_id=2, date=datetime.datetime(2026, 10, 10),
+                        kind="photo", size=1, file_name="dup.jpg",
+                        mime="image/jpeg", msg=_FakeMsg())
+
+    class _Known:
+        def is_known(self, *_args):
+            return True
+
+    monkeypatch.setattr(tp.DedupeIndex, "load_default",
+                        classmethod(lambda cls: _Known()))
+    seen: list[str] = []
+    monkeypatch.setattr(tp.messagebox, "askyesno",
+                        lambda title, msg, **kw: seen.append(str(msg)) and False)
+
+    app.preview_item(item)
+    expected = i18n.t("dedupe.confirm_single", out=str(tp.DEFAULT_OUT),
+                      name=tp.item_name(item))
+    assert seen == [expected], seen
+    assert app.busy is False
+    app._on_close()
+
+
+@pytest.mark.gui
 def test_online_viewer_reuses_cached_original(tk_root):
     """本次运行已加载过原图时，再打开查看器应直接复用，不再请求下载。"""
     app = tp.App(tk_root)
@@ -447,23 +473,23 @@ def test_online_proxy_row_is_compact(tk_root):
 
 
 @pytest.mark.gui
-@pytest.mark.gui
 def test_log_drawer_hides_completely_when_collapsed(tk_root):
     """日志收起时把手与正文都要消失，不能留下黑边。"""
     app = tp.App(tk_root)
+    drawer = app.log_drawer
     assert app.shell.logbar.winfo_manager() == ""
-    assert app._log_body.winfo_manager() == ""
-    assert app._log_grip.winfo_manager() == ""
-    app._toggle_log()
+    assert drawer._body.winfo_manager() == ""
+    assert drawer._grip.winfo_manager() == ""
+    drawer.toggle()
     tk_root.update()
     assert app.shell.logbar.winfo_manager() == "pack"
-    assert app._log_body.winfo_manager() == "pack"
-    assert app._log_grip.winfo_manager() == "pack"
-    app._toggle_log()
+    assert drawer._body.winfo_manager() == "pack"
+    assert drawer._grip.winfo_manager() == "pack"
+    drawer.toggle()
     tk_root.update()
     assert app.shell.logbar.winfo_manager() == "", "收起后整条日志栏都应移除"
-    assert app._log_body.winfo_manager() == ""
-    assert app._log_grip.winfo_manager() == ""
+    assert drawer._body.winfo_manager() == ""
+    assert drawer._grip.winfo_manager() == ""
     app._on_close()
 
 
@@ -472,15 +498,16 @@ def test_log_drawer_can_be_dragged_taller_and_collapsed(tk_root):
     """手动拖拽：向上变大，拖到底直接收起。"""
     from types import SimpleNamespace
     app = tp.App(tk_root)
-    app._toggle_log()
+    drawer = app.log_drawer
+    drawer.toggle()
     tk_root.update()
-    start = int(app.txt.cget("height"))
-    line = app._log_line_px()
-    app._log_drag_start(SimpleNamespace(y_root=600))
-    app._log_drag_move(SimpleNamespace(y_root=600 - line * 3))
-    assert int(app.txt.cget("height")) == start + 3, "向上拖应增加行数"
-    app._log_drag_move(SimpleNamespace(y_root=6000))
-    assert app._log_body.winfo_manager() == "", "拖到底应直接收起"
+    start = int(drawer.txt.cget("height"))
+    line = drawer._line_px()
+    drawer._drag_start(SimpleNamespace(y_root=600))
+    drawer._drag_move(SimpleNamespace(y_root=600 - line * 3))
+    assert int(drawer.txt.cget("height")) == start + 3, "向上拖应增加行数"
+    drawer._drag_move(SimpleNamespace(y_root=6000))
+    assert drawer._body.winfo_manager() == "", "拖到底应直接收起"
     assert app.shell.logbar.winfo_manager() == "", "拖到底应整条移除"
     app._on_close()
 

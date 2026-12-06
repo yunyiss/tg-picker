@@ -17,7 +17,8 @@ HERE = Path(__file__).resolve().parent.parent
 SOURCES = ["tgp/ui/launcher.py", "tgp/ui/cache_app.py", "tgp/ui/online_app.py",
            "tgp/core/online_core.py", "tgp/core/cache_source.py",
            "tgp/ui/firstrun.py", "tgp/ui/shell.py", "tgp/ui_kit.py",
-           "tgp/ui/lang.py", "tgp/ui/viewer.py", "tgp/ui/report_window.py"]
+           "tgp/ui/lang.py", "tgp/ui/viewer.py", "tgp/ui/report_window.py",
+           "tgp/ui/log_drawer.py"]
 # 键名形如 ns.sub.sub：小写字母开头、点分
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$")
 # 源码里的 t("key") 调用

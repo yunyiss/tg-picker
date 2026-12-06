@@ -39,6 +39,7 @@ tg-picker/
 │     ├─ viewer.py                两模式共用媒体查看器
 │     ├─ grid_focus.py            网格键盘焦点与按键分发
 │     ├─ image_cache.py           查看器原图/预览 LRU 缓存
+│     ├─ log_drawer.py            两模式共用日志抽屉（拖拽高度、报告展示）
 │     ├─ firstrun.py              首次数据位置选择
 │     ├─ launcher.py              模式选择
 │     ├─ cache_app.py             本地缓存模式 GUI
@@ -76,6 +77,7 @@ tg-picker/
 | `tgp/ui/viewer.py` | 两模式共用媒体查看器：缩放/平移、按需原图、进度/超时/取消、保存反馈 |
 | `tgp/ui/grid_focus.py` | 网格键盘焦点模型与按键分发 |
 | `tgp/ui/image_cache.py` | 查看器原图/预览 LRU 缓存 |
+| `tgp/ui/log_drawer.py` | 两模式共用日志抽屉：开关、拖拽高度、报告与失败项展示 |
 | `tgp/ui/dpi.py` | DPI 换算与默认窗口尺寸 |
 | `tgp/ui/icons.py` | 统一线性图标绘制 |
 | `tgp/ui/cache_app.py` | **本地缓存模式** GUI（方法①） |

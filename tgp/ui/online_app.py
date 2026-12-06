@@ -49,16 +49,15 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
-from tgp.ui.dpi import scale, shared_font
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin, filter_error_text
-from tgp.ui.report_window import ReportWindow
+from tgp.ui.log_drawer import LogDrawer
+from tgp.ui.report_window import ReportWindow, report_log_lines
 from tgp.ui.shell import apply_default_geometry, build_shell
 from tgp.ui.style import (
     ACCENT,
     ACCENT_HOVER,
-    BAR,
     BG,
     BTN,
     CARD,
@@ -145,6 +144,7 @@ class App(LangMixin, GridNavMixin):
         self.video_ph: ImageTk.PhotoImage | None = None   # 视频占位图（缓存一次复用）
         self._prompt_spec = None      # 待填写的提示（语言键+参数），切换语言时重渲染
         self.last_click: int | None = None   # 上次单击的条目下标（供 Shift 连选）
+        self._last_report_path: Path | None = None   # 最近一份保存报告（按需查看）
 
         # i18n：先定语言再建界面（首次绘制即用正确语言）；登记表先建、回调后注册。
         i18n.init()
@@ -165,7 +165,6 @@ class App(LangMixin, GridNavMixin):
         ])
         self._build_commandbar(self.shell.commandbar)
         self._build_actions(self.shell.actionbar)
-        self._build_log(self.shell)
         self._build_grid(self.shell.grid_host)
         self._load_config_into_form()
         harden_session_file()               # 旧版本遗留的松权限会话文件，启动时一并收紧
@@ -218,7 +217,7 @@ class App(LangMixin, GridNavMixin):
         待填写的验证码/密码提示、取不到缩略图的格子占位。
         """
         self.update_count()                       # 「已选 N 个」+「保存选中（n）」
-        self._sync_log_button()                    # 日志抽屉按钮
+        self.log_drawer.sync_button()             # 日志抽屉按钮
         self._sync_more_button()                   # 「更多设置 / 收起设置」
         self._sync_empty_state()                   # 空状态标题与动作
         self.l_login.configure(text=self._login_text())
@@ -448,15 +447,16 @@ class App(LangMixin, GridNavMixin):
         self.l_empty.set_text(title=t("online.empty_title"), desc=desc, action=action)
 
     def _build_commandbar(self, parent) -> None:
-        """命令栏：日志开关 + 视图概览 + 操作提示。"""
+        """命令栏：日志/报告按钮 + 视图概览 + 操作提示。"""
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x")
         self.command_row = row
-        self._log_open = False
-        self.b_log = PillButton(row, variant="secondary", font_size=9,
-                                padx=12, pady=5, command=self._toggle_log)
-        self.b_log.pack(side="left")
-        self._sync_log_button()
+        self.log_drawer = LogDrawer(self, self.shell.logbar, row)
+        self.b_report = self._T(
+            PillButton(row, variant="secondary", font_size=9, padx=12, pady=5,
+                       state="disabled", command=self.on_view_report),
+            "report.view")
+        self.b_report.pack(side="left", padx=(6, 0))
         self._T(ttk.Label(row, style="Hint.TLabel"),
                 "online.grid_hint").pack(side="right")
         self.l_overview = ttk.Label(row, text="", style="Status.TLabel", anchor="e")
@@ -476,33 +476,6 @@ class App(LangMixin, GridNavMixin):
         self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=600,
                           justify="left"),
                 "filter.hint").pack(anchor="w", pady=(2, 0))
-
-    def _toggle_log(self) -> None:
-        """展开 / 收起日志抽屉。"""
-        self._set_log_open(not self._log_open)
-
-    def _set_log_open(self, open_: bool) -> None:
-        """整条日志栏一起隐藏/显示：收起时不留下任何黑边或滚动条残影。"""
-        self._log_open = open_
-        if open_:
-            pad_x = scale(self.root, 18)
-            self._log_grip.pack(fill="x", padx=pad_x, pady=(scale(self.root, 4), 0))
-            self._log_body.pack(fill="both", expand=True, padx=pad_x,
-                                pady=(0, scale(self.root, 4)))
-            self.txt.configure(height=self._log_lines)
-            # 整条日志栏重新 pack 到操作条上方；只隐藏子控件时 ttk.Frame 会保留
-            # 上一次的高度，导致收起后仍留一条黑带。
-            self.shell.logbar.pack(side="bottom", fill="x")
-        else:
-            self._log_grip.pack_forget()
-            self._log_body.pack_forget()
-            self.shell.logbar.pack_forget()
-        self._sync_log_button()
-
-    def _sync_log_button(self) -> None:
-        """日志按钮文案随展开状态与语言变化。"""
-        key = "online.log.hide" if self._log_open else "online.log.show"
-        self.b_log.configure(text=t(key))
 
     def _build_actions(self, parent) -> None:
         """底部操作区：两行版式，与缓存模式完全一致。
@@ -559,80 +532,6 @@ class App(LangMixin, GridNavMixin):
         # 进度条常显（在状态栏左侧）；缓存模式则按需显示
         self.pb.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self._pb_visible = True
-
-    def _build_log(self, shell) -> None:
-        """可拖拽的日志抽屉：默认完全收起，展开后可拖高/拖回收起。"""
-        self._log_lines = 4          # 记住上次展开的行数
-        self._log_drag_y: int | None = None
-        self._log_drag_lines = self._log_lines
-        self._grip_hover = False
-
-        # 收起时不 pack logbar（不是只隐藏子控件），否则会留下一条黑带。
-        # 顶部的拖拽把手
-        self._log_grip = tk.Canvas(
-            shell.logbar, height=scale(self.root, 10), bg=BAR,
-            highlightthickness=0, bd=0, cursor="sb_v_double_arrow")
-        self._log_grip.bind("<Configure>", lambda _e: self._draw_log_grip())
-        self._log_grip.bind("<Enter>", lambda _e: self._set_grip_hover(True))
-        self._log_grip.bind("<Leave>", lambda _e: self._set_grip_hover(False))
-        self._log_grip.bind("<Button-1>", self._log_drag_start)
-        self._log_grip.bind("<B1-Motion>", self._log_drag_move)
-        self._log_grip.bind("<ButtonRelease-1>", self._log_drag_end)
-
-        self._log_body = ttk.Frame(shell.logbar, style="Bar.TFrame")
-        # 日志区默认 4 行，可滚动；拖拽把手可把它拉高
-        self.txt = tk.Text(self._log_body, height=self._log_lines, bg=BAR, fg=SUB,
-                           insertbackground=FG, relief="flat",
-                           font=("Consolas", 9), wrap="none")
-        sb = ttk.Scrollbar(self._log_body, orient="vertical", command=self.txt.yview)
-        self.txt.configure(yscrollcommand=sb.set, state="disabled")
-        self.txt.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self._sync_log_button()
-
-    def _set_grip_hover(self, hover: bool) -> None:
-        self._grip_hover = hover
-        self._draw_log_grip()
-
-    def _draw_log_grip(self) -> None:
-        c = self._log_grip
-        w, h = c.winfo_width(), c.winfo_height()
-        if w <= 1 or h <= 1:
-            return
-        c.delete("all")
-        half = scale(self.root, 22)
-        color = FG if self._grip_hover else SUB
-        c.create_line(w // 2 - half, h // 2, w // 2 + half, h // 2,
-                      fill=color, width=3, capstyle="round")
-
-    def _log_line_px(self) -> int:
-        font = shared_font(self.root, self.txt.cget("font"))
-        return max(1, font.metrics("linespace"))
-
-    def _log_max_lines(self) -> int:
-        """最多拉到窗口高度的约 45%，避免把缩略图区挤没。"""
-        return max(8, int(self.root.winfo_height() * 0.45) // self._log_line_px())
-
-    def _log_drag_start(self, event) -> None:
-        if not self._log_open:
-            return
-        self._log_drag_y = event.y_root
-        self._log_drag_lines = int(self.txt.cget("height"))
-
-    def _log_drag_move(self, event) -> None:
-        if self._log_drag_y is None:
-            return
-        dy = self._log_drag_y - event.y_root          # 向上拖 = 变高
-        lines = self._log_drag_lines + int(round(dy / self._log_line_px()))
-        if lines <= 2:                                # 拖到底 → 直接收起
-            self._log_drag_y = None
-            self._set_log_open(False)
-            return
-        self._log_lines = min(lines, self._log_max_lines())
-        self.txt.configure(height=self._log_lines)
-
-    def _log_drag_end(self, _event) -> None:
-        self._log_drag_y = None
 
     # ---------- 事件 ----------
     def _load_config_into_form(self) -> None:
@@ -1085,9 +984,14 @@ class App(LangMixin, GridNavMixin):
         dedupe = DedupeIndex.load_default() if self.v_dedupe.get() else None
         save_config({"name_template": name_template,
                      "dedupe": bool(self.v_dedupe.get())})
-        if not messagebox.askyesno(
-            _app_title(), t("online.dialog.confirm_save", out=out,
-                            name=item_name(it, name_template))
+        name = item_name(it, name_template)
+        if dedupe is not None and dedupe.is_known("api", it.msg_id, it.size):
+            if not messagebox.askyesno(
+                _app_title(), t("dedupe.confirm_single", out=out, name=name)
+            ):
+                return
+        elif not messagebox.askyesno(
+            _app_title(), t("online.dialog.confirm_save", out=out, name=name)
         ):
             return
         self.set_busy(True)
@@ -1453,15 +1357,36 @@ class App(LangMixin, GridNavMixin):
         self.set_status("online.status.downloading", done=done, total=total, name=name)
 
     def _msg_download_done(self, msg: tuple) -> None:
-        """下载完成：提示结果并打开本次保存报告。"""
+        """下载完成：状态栏提示，报告写进日志抽屉（不自动弹窗）。"""
         _, _out, ok, fail, *rest = msg
         report_path = rest[0] if rest else None
         skipped = int(rest[1]) if len(rest) > 1 and rest[1] is not None else 0
         self.pb.configure(value=100)
         key = "online.status.done_skipped" if skipped else "online.status.done"
         self.set_status(key, ok=ok, fail=fail, skipped=skipped)
+        self.log(self.l_status.cget("text"))
         if report_path:
-            self._show_report(Path(report_path))
+            self._log_report(Path(report_path), open_drawer=True)
+
+    def _log_report(self, path: Path, *, open_drawer: bool = False) -> None:
+        """把报告写进日志抽屉；需要重试时再点「查看报告」打开窗口。"""
+        self._last_report_path = path
+        self.b_report.configure(state="normal")
+        try:
+            report = SaveReport.load(path)
+        except Exception:
+            self.log(t("report.saved", path=path))
+            return
+        for line in report_log_lines(report):
+            self.log(line)
+        self.log(t("report.saved", path=path))
+        if open_drawer:
+            self.log_drawer.set_open(True)
+
+    def on_view_report(self) -> None:
+        """按需打开最近一份保存报告（失败项可在这里重试）。"""
+        if self._last_report_path is not None:
+            self._show_report(self._last_report_path)
 
     def _show_report(self, path: Path) -> None:
         """打开报告窗口；读取失败时静默忽略。"""
@@ -1490,7 +1415,7 @@ class App(LangMixin, GridNavMixin):
         _, _msg_id, path, err, *rest = msg
         report_path = rest[0] if rest else None
         if report_path:
-            self.log(t("report.saved", path=report_path))
+            self._log_report(Path(report_path))
         viewer = self.viewer
         if viewer is None:
             return
@@ -1507,11 +1432,8 @@ class App(LangMixin, GridNavMixin):
 
     # ---------- 小工具 ----------
     def log(self, text: str) -> None:
-        """向日志框追加一行并滚到底部（日志框常态只读）。"""
-        self.txt.configure(state="normal")
-        self.txt.insert("end", text + "\n")
-        self.txt.see("end")
-        self.txt.configure(state="disabled")
+        """向日志抽屉追加一行并滚到底部。"""
+        self.log_drawer.log(text)
 
     def set_busy(self, busy: bool) -> None:
         """切换忙碌态：统一控制按钮可用性、取消按钮与进度条。"""

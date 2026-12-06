@@ -44,6 +44,7 @@
   "common.less_settings": "Hide settings",
   "dedupe.label": "Skip previously saved files",
   "dedupe.confirm": "{n} of {total} items were saved before.\n\nSkip these duplicates?\nChoose No to save them anyway.",
+  "dedupe.confirm_single": "This item was saved before:\n{name}\n\nSave another copy to this folder?\n{out}",
   "common.err_name_conflict": "Too many name conflicts; no free name available for {name}",
 
   "kind.image": "Images",
@@ -165,8 +166,8 @@
   "online.logged_in": "Signed in: {who}",
 
   "online.grid_hint": "Click to select · double-click to view",
-  "online.log.show": "Show log",
-  "online.log.hide": "Hide log",
+  "common.log_show": "Show log",
+  "common.log_hide": "Hide log",
 
   "online.empty_title": "Nothing loaded yet",
   "online.empty_desc_guest": "Sign in first, then enter a group or channel",
@@ -274,5 +275,8 @@
   "report.open_dir": "Open folder",
   "report.close": "Close",
   "report.open_failed": "Could not open the folder; path copied to clipboard",
-  "report.saved": "Save report: {path}"
+  "report.saved": "Save report: {path}",
+  "report.view": "View report",
+  "report.log_summary": "Save report: {ok} ok, {fail} failed, {skipped} skipped, {cancelled} cancelled",
+  "report.log_entry": "[{status}] {name}  {error}"
 }

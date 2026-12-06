@@ -45,6 +45,19 @@ def _format_entry(entry: ReportEntry) -> str:
     return "  ".join(parts)
 
 
+def report_log_lines(report: SaveReport) -> list[str]:
+    """把报告压缩成适合日志抽屉展示的几行（只列非成功项）。"""
+    lines = [t("report.log_summary", ok=report.ok_count,
+               fail=len(report.failed_entries), skipped=report.skipped_count,
+               cancelled=report.cancelled_count)]
+    for entry in report.entries:
+        if entry.status == "ok":
+            continue
+        lines.append(t("report.log_entry", status=_status_text(entry.status),
+                       name=entry.name, error=entry.error or ""))
+    return lines
+
+
 class ReportWindow(tk.Toplevel):
     """显示一次保存报告；可选地把失败项交给重试回调。"""
 

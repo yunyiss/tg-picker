@@ -139,7 +139,9 @@ bulk-export with another tool first.
 6. Choose the **Save to** folder (you can click **Open folder** to open it in the file
    manager — falling back to copying the path to the clipboard if that fails) → click
    **Save selected**. The save button is disabled while nothing is selected; **Cancel**
-   only appears while a scan or save is running.
+   only appears while a scan or save is running. Results are written to the **Show log**
+   drawer; it opens automatically on failures or skips, and **View report** opens the
+   report window on demand (it no longer pops up by itself).
 
 ### Safety boundaries
 
@@ -171,11 +173,11 @@ bulk-export with another tool first.
 - **Name template**: it only covers the part before the extension, which is appended
   automatically. Examples: `{date}_{stem}`, `tg_{datetime}_{msg_id}`, `{kind}_{date}_{size}`.
 - **Save dedupe**: the index lives in `dedupe.json` under the data directory and checks both
-  item identity and file SHA-256. When a historical hit is found you are asked whether to skip;
-  skipped items are not written and appear as "Skipped" in the save report. Records verify that
-  the output file still exists — **if you delete a saved image manually, saving it again writes
-  it out** instead of being skipped forever. Deleting `dedupe.json` only loses the history and
-  never touches files you already saved.
+  item identity and file SHA-256. Historical hits ask whether to skip (batch saves) or save
+  another copy (single save from the viewer); skipped items are not written and appear as
+  "Skipped" in the save report. Records verify that the output file still exists — **if you
+  delete a saved image manually, saving it again writes it out** instead of being skipped
+  forever. Deleting `dedupe.json` only loses the history and never touches files you already saved.
 
 ---
 
@@ -212,7 +214,8 @@ never scrolled past in the client).
    **Save selected** at the bottom for a batch. The save button is disabled without a
    selection; **Cancel** only appears while loading or downloading
 5. **Show log** in the command bar opens the drawer; drag its top handle to resize, and
-   drag it all the way down to collapse
+   drag it all the way down to collapse. Results are written there; it opens automatically
+   on failures or skips, and **View report** opens the report window on demand and allows retrying failures.
 
 ### Notes
 
@@ -236,7 +239,8 @@ never scrolled past in the client).
 - The **Filter expression** in the command bar only filters **already loaded** items and
   never rescans the server; the syntax is the same as in cache mode.
 - **Name template** and **Skip previously saved files** live under the **Save settings**
-  section; a batch save asks before skipping historical duplicates.
+  section; a batch save asks before skipping historical duplicates, and a single save from
+  the viewer also prompts.
 - The dedupe index is shared by both modes (`dedupe.json`): item identity includes the
   source, while the content digest is checked across sources.
 

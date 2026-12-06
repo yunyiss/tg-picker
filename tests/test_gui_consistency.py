@@ -15,6 +15,7 @@ import pytest
 
 from tgp import i18n, ui_kit
 from tgp.core import cache_source as cs
+from tgp.core.save_report import SaveReport
 from tgp.ui import cache_app as cp
 from tgp.ui import online_app as tp
 from tgp.ui import style as ui_style
@@ -363,6 +364,24 @@ def test_sidebar_sections_match(two_apps):
         assert labels == [i18n.t(key) for key in keys], labels
         assert len(app.shell.sections) == len(keys)
         assert str(app.shell.section_labels[0].cget("style")) == "Section.TLabel"
+
+
+@pytest.mark.gui
+def test_report_is_shown_in_log_drawer(two_apps, tmp_path):
+    """保存报告写进日志抽屉，不再自动弹独立窗口；按钮按需打开。"""
+    cache_app, online_app = two_apps
+    for index, app in enumerate((cache_app, online_app)):
+        report = SaveReport("cache" if index == 0 else "api")
+        report.add("x", "failed.jpg", "failed", error="boom")
+        path = report.write(tmp_path / f"r{index}")
+        assert path is not None
+        app._log_report(path, open_drawer=True)
+        tk_root = app.root
+        tk_root.update()
+        assert app.log_drawer.is_open, "有问题的报告应自动展开日志抽屉"
+        assert str(app.b_report.cget("state")) == "normal"
+        text = app.log_drawer.txt.get("1.0", "end")
+        assert "failed.jpg" in text and "boom" in text
 
 
 @pytest.mark.gui

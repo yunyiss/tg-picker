@@ -44,6 +44,7 @@
   "common.less_settings": "收起设置",
   "dedupe.label": "跳过已保存过的文件",
   "dedupe.confirm": "有 {n} 条之前保存过（共 {total} 条）。\n\n是否跳过这些重复条目？\n选择「否」仍会保存。",
+  "dedupe.confirm_single": "这条之前保存过：\n{name}\n\n仍要再保存一份到下面这个目录吗？\n{out}",
   "common.err_name_conflict": "命名冲突过多，无法为 {name} 找到可用名字",
 
   "kind.image": "图片",
@@ -165,8 +166,8 @@
   "online.logged_in": "已登录：{who}",
 
   "online.grid_hint": "单击选中 · 双击查看",
-  "online.log.show": "显示日志",
-  "online.log.hide": "收起日志",
+  "common.log_show": "显示日志",
+  "common.log_hide": "收起日志",
 
   "online.empty_title": "还没有加载内容",
   "online.empty_desc_guest": "先登录，再输入群组或频道",
@@ -274,5 +275,8 @@
   "report.open_dir": "打开所在目录",
   "report.close": "关闭",
   "report.open_failed": "无法打开目录，已复制路径到剪贴板",
-  "report.saved": "已生成保存报告：{path}"
+  "report.saved": "已生成保存报告：{path}",
+  "report.view": "查看报告",
+  "report.log_summary": "保存报告：成功 {ok}，失败 {fail}，跳过 {skipped}，取消 {cancelled}",
+  "report.log_entry": "[{status}] {name}  {error}"
 }

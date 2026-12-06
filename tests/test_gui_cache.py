@@ -479,6 +479,32 @@ def test_save_items_logs_per_item_failure(tmp_path, caplog):
 
 
 @pytest.mark.gui
+def test_single_save_prompts_when_already_saved(tk_root, tmp_path, monkeypatch):
+    """查看器单条保存也要做去重提示，不能静默再存一份。"""
+    i18n.set_language("zh")
+    app = cp.CacheApp(tk_root)
+    item = _minimal_item("dup")
+    app.e_out.delete(0, "end")
+    app.e_out.insert(0, str(tmp_path))
+
+    class _Known:
+        def is_known(self, *_args):
+            return True
+
+    monkeypatch.setattr(cp.DedupeIndex, "load_default",
+                        classmethod(lambda cls: _Known()))
+    seen: list[str] = []
+    monkeypatch.setattr(cp.messagebox, "askyesno",
+                        lambda title, msg, **kw: seen.append(str(msg)) and False)
+
+    app.export_item(item)
+    expected = i18n.t("dedupe.confirm_single", out=str(tmp_path), name=item.name)
+    assert seen == [expected], seen
+    assert app._exporting is False, "用户取消后不应进入导出流程"
+    app._on_close()
+
+
+@pytest.mark.gui
 def test_save_warns_about_items_exceeding_decrypt_limit(tk_root, tmp_path, monkeypatch):
     """LOG-1：对超过 ``MAX_DECRYPT_BYTES``（注定保存失败）的选中项，确认框里先给出提示。"""
     i18n.set_language("zh")
