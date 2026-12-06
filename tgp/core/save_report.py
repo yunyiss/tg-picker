@@ -77,6 +77,15 @@ class SaveReport:
     def skipped_count(self) -> int:
         return sum(1 for e in self.entries if e.status == "skipped")
 
+    @property
+    def has_issues(self) -> bool:
+        """是否有失败/跳过/取消等非成功条目。
+
+        全部成功时不写报告文件，避免在输出目录留下大量 JSON；只有需要排查或
+        重试时才落盘并弹出报告窗口。
+        """
+        return any(e.status != "ok" for e in self.entries)
+
     def write(self, out_dir: Path) -> Path | None:
         """把报告写到 out_dir；没有条目时返回 None。"""
         if not self.entries:

@@ -909,7 +909,8 @@ class Worker:
             if dedupe is not None:
                 dedupe.save()
             try:
-                report_path = report.write(out_dir)
+                report_path = (report.write(out_dir)
+                               if report.has_issues else None)
             except OSError:
                 report_path = None
             self.post("log", t("online.log.dl_done", ok=ok, fail=fail))
@@ -962,7 +963,8 @@ class Worker:
             if dedupe is not None:
                 dedupe.save()
             try:
-                report_path = report.write(out_dir)
+                report_path = (report.write(out_dir)
+                               if report.has_issues else None)
             except OSError:
                 report_path = None
             self.post("single_done", it.msg_id,

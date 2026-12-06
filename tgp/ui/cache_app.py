@@ -1591,7 +1591,8 @@ class CacheApp(LangMixin, GridNavMixin):
                 self._exporting = False
 
             try:
-                report_path = report.write(Path(out))
+                report_path = (report.write(Path(out))
+                               if report.has_issues else None)
             except OSError:
                 report_path = None
             self.ui_q.put(("export", str(dest) if dest else None, err,
@@ -1765,7 +1766,8 @@ class CacheApp(LangMixin, GridNavMixin):
                     skip_known=skip_known,
                 )
                 try:
-                    report_path = report.write(Path(out))
+                    report_path = (report.write(Path(out))
+                                   if report.has_issues else None)
                 except OSError:
                     report_path = None
                 self.ui_q.put(("save_done", Path(out), ok, fail,

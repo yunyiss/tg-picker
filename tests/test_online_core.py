@@ -65,6 +65,11 @@ class _FakeClient:
         return file
 
 
+class _FailingClient:
+    async def download_media(self, _msg, file=None, **_kw):
+        raise OSError("disk full")
+
+
 def _photo(size: int | None = None, kind: str = "photo") -> oc.MediaItem:
     return oc.MediaItem(
         msg_id=1, date=datetime.datetime(2026, 10, 10), kind=kind,
@@ -72,23 +77,31 @@ def _photo(size: int | None = None, kind: str = "photo") -> oc.MediaItem:
     )
 
 
-def test_download_items_writes_save_report(tmp_path) -> None:
-    """批量下载结束后应生成 manifest，并随 download_done 回传路径。"""
+def test_download_items_writes_report_only_on_issues(tmp_path) -> None:
+    """全部成功时不写报告；出现失败时才生成 manifest 并随 download_done 回传。"""
     data = b"hello"
     worker = oc.Worker(queue.Queue())
     try:
         worker.client = _FakeClient(data)
         asyncio.run(worker.download_items([_photo(size=len(data))], tmp_path))
+        done = [m for m in list(worker.ui_q.queue)
+                if m[0] == "download_done"][-1]
+        assert done[2] == 1 and done[3] == 0
+        assert done[4] is None, "全部成功时不应生成报告文件"
+
+        worker.client = _FailingClient()
+        asyncio.run(worker.download_items([_photo(size=len(data))], tmp_path))
     finally:
         worker.shutdown()
-    messages = list(worker.ui_q.queue)
-    done = next(m for m in messages if m[0] == "download_done")
-    assert done[2] == 1 and done[3] == 0
-    assert done[4] is not None
+
+    done = [m for m in list(worker.ui_q.queue)
+            if m[0] == "download_done"][-1]
+    assert done[2] == 0 and done[3] == 1
+    assert done[4] is not None, "有失败时应生成报告，供报告窗口重试"
     report = SaveReport.load(Path(done[4]))
     assert report.source == "api"
-    assert report.ok_count == 1
-    assert report.entries[0].sha256 is not None
+    assert report.failed_entries
+    assert report.entries[0].status == "failed"
 
 
 def test_fetch_original_rejects_oversized_by_metadata() -> None:

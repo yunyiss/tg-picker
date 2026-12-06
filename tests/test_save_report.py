@@ -31,6 +31,16 @@ def test_report_roundtrip_and_counts(tmp_path: Path) -> None:
     assert loaded.failed_entries[0].error == "OSError: disk full"
 
 
+def test_report_has_issues_only_when_not_all_ok(tmp_path: Path) -> None:
+    report = SaveReport("cache")
+    report.add("a", "a.jpg", "ok")
+    assert not report.has_issues, "全部成功时不应生成报告文件"
+    report.add("b", "b.jpg", "skipped")
+    assert report.has_issues
+    report.add("c", "c.jpg", "cancelled")
+    assert report.has_issues
+
+
 def test_report_sha256_file(tmp_path: Path) -> None:
     target = tmp_path / "x.bin"
     target.write_bytes(b"hello")
