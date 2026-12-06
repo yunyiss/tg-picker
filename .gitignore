@@ -41,6 +41,8 @@ config.json
 # Telethon 登录会话及其 SQLite 日志
 *.session
 *.session-journal
+*.session-wal
+*.session-shm
 
 # ---- 挑选/下载出来的媒体 ----
 # 在线挑选器的默认输出目录
@@ -58,6 +60,7 @@ logs/
 # ---- 打包 / 构建产物（PyInstaller 等生成的发布包，不入库）----
 dist/
 build/
+ffmpeg-bin/
 
 # ---- 数据目录（app_paths：便携模式下运行时产物落在程序旁的 data/）----
 data/

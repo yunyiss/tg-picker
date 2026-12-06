@@ -103,6 +103,9 @@
   "cache.status.save_done": "Saved: {ok} succeeded, {fail} failed",
   "cache.status.save_done_failed": "Saved: {ok} succeeded, {fail} failed (see the log file for details)",
   "cache.status.err": "{title}: {detail}",
+  "cache.status.load_cancelled": "Scan cancelled: showing {ok} media items read so far",
+  "cache.status.entries_error": "Some cache folders could not be read; the old index was kept",
+  "cache.dialog.entries_error": "Some cache folders could not be read, so the index was not updated:\n\n{detail}\n\nCheck folder permissions or whether another program is using it, then retry.",
   "cache.status.no_media": "No media decoded · open or play the content in Telegram Desktop first, then click \"Rescan\"",
 
   "cache.dialog.no_tdata": "tdata folder not found. Please check the path.",

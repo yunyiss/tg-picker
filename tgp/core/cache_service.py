@@ -62,9 +62,12 @@ def cache_bytes(paths: list[Path] | None = None) -> int:
     return total
 
 
-def clean_cache() -> int:
-    """删除缓存并返回释放的字节数；单个路径删失败不影响其它。"""
-    freed = cache_bytes()
+def clean_cache(size: int | None = None) -> int:
+    """删除缓存并返回释放的字节数；单个路径删失败不影响其它。
+
+    ``size`` 可由调用方预先在后台统计后传入，避免清理时再遍历一次目录。
+    """
+    freed = cache_bytes() if size is None else size
     for p in cache_artifacts():
         p = Path(p)
         try:

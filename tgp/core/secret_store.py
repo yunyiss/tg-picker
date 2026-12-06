@@ -63,13 +63,21 @@ def _dpapi(data: bytes, *, encrypt: bool) -> bytes | None:
         return None
 
 
+class SecretProtectionError(RuntimeError):
+    """Windows DPAPI 不可用；调用方不应把敏感字段以明文落盘。"""
+
+
 def protect(text: str) -> str:
-    """加密一个敏感字符串；非 Windows / 加密失败 / 已是密文时原样返回。"""
+    """加密一个敏感字符串；非 Windows / 已是密文时原样返回。
+
+    Windows 上 DPAPI 失败时抛 :class:`SecretProtectionError`，由调用方决定
+    跳过持久化——绝不能静默退回明文。
+    """
     if not text or text.startswith(_PREFIX) or sys.platform != "win32":
         return text
     blob = _dpapi(text.encode("utf-8"), encrypt=True)
     if blob is None:
-        return text
+        raise SecretProtectionError("DPAPI unavailable")
     return _PREFIX + base64.b64encode(blob).decode("ascii")
 
 

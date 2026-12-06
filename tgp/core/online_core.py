@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import os
 import queue
 import re
@@ -62,6 +63,8 @@ VIEWER_DOWNLOAD_TIMEOUT = 90
 # 打开查看器时自动拉的中等预览：体积小、失败就继续用 160px 缩略图。
 VIEWER_PREVIEW_BYTES = 8 * 1024 * 1024
 VIEWER_PREVIEW_TIMEOUT = 30
+
+_log = logging.getLogger("tg_picker")
 
 
 class OriginalTooLargeError(Exception):
@@ -128,8 +131,14 @@ def save_config(data: dict) -> None:
     payload = dict(data)
     for key in _SECRET_KEYS:
         value = payload.get(key)
-        if isinstance(value, str):
+        if not isinstance(value, str):
+            continue
+        try:
             payload[key] = secret_store.protect(value)
+        except secret_store.SecretProtectionError:
+            # 绝不能把凭据明文写进 config.json；本次跳过该字段（旧密文仍会被 merge 保留）。
+            payload.pop(key, None)
+            _log.warning("DPAPI 不可用，未持久化敏感字段：%s", key)
     ui_kit.save_config(CONFIG_PATH, payload, mode=0o600)
 
 
@@ -384,19 +393,28 @@ class Worker:
 
         以前只置取消位就销毁窗口：``loop.run_forever()`` 永不停止、客户端也不
         ``disconnect()``，会话文件与套接字都不是干净关闭（仅靠 daemon 线程在进程
-        退出时兜底）。这里把「断开 → 停循环」串成**一个协程**，既不阻塞界面线程，
-        又能保证顺序（先断开、后停循环）。
+        退出时兜底）。这里把「断开 → 停循环」串成**一个协程**，并短暂等待它完成
+        （最多约 3 秒），保证顺序（先断开、后停循环）。
         """
         async def _shutdown() -> None:
-            if self.client is not None:
+            client, self.client = self.client, None
+            if client is not None:
                 try:
-                    await self.client.disconnect()
+                    await client.disconnect()
                 except Exception:
                     pass
             self.loop.stop()
 
+        if not self.loop.is_running():
+            return
         try:
-            asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
+            # 关闭窗口时短暂等待断开完成，避免进程先退出导致会话文件未干净收尾。
+            fut = asyncio.run_coroutine_threadsafe(_shutdown(), self.loop)
+            fut.result(timeout=3)
+        except Exception:
+            pass
+        try:
+            self.thread.join(timeout=1.0)
         except Exception:
             pass
 
@@ -420,6 +438,16 @@ class Worker:
         """从后台线程向 GUI 投递一条消息（消息名对应 App._msg_<名>）。"""
         self.ui_q.put(msg)
 
+    async def _drop_client(self) -> None:
+        """断开并丢弃当前客户端，避免重登时同一 session 上并存两个连接。"""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
     # ----- 登录 -----
     async def login(self, api_id: int, api_hash: str, phone: str,
                     proxy: tuple | None = None) -> None:
@@ -428,8 +456,10 @@ class Worker:
         ``proxy`` 为 Telethon 的代理参数（见 :func:`parse_proxy`）；``None`` 表示直连。
         全程响应取消：收到取消（或等待输入超时）即中止并复位忙碌态。
         """
+        logged_in = False
         try:
             self.cancel.clear()          # 上一次的取消不应影响本次登录
+            await self._drop_client()    # 重登前先断开旧连接，避免 session 写冲突
             # 本次输入的凭据也登记脱敏：登录失败时异常信息里可能带出手机号/哈希。
             ui_kit.register_secret(api_hash)
             ui_kit.register_secret(phone)
@@ -477,6 +507,7 @@ class Worker:
                                username=getattr(me, "username", None) or "-"))
             save_config({"api_id": api_id, "api_hash": api_hash, "phone": phone})
             self.post("logged_in", who)
+            logged_in = True
         except errors.PhoneCodeInvalidError:
             self.post("log", t("online.log.code_invalid"))
         except errors.PhoneCodeExpiredError:
@@ -487,6 +518,8 @@ class Worker:
             self.post("log", t("online.log.login_failed",
                                name=exc.__class__.__name__, exc=exc))
         finally:
+            if not logged_in:
+                await self._drop_client()
             self.post("busy", False)
 
     # ----- 解析聊天 -----
@@ -550,9 +583,11 @@ class Worker:
             seen: set[int] = set()
             cursor = offset_id or 0
             scanned = 0
+            reached_end = False
             while len(items) < target and scanned < SCAN_MAX_MSGS and not self.cancel.is_set():
                 batch = await self.client.get_messages(entity, limit=SCAN_BATCH, offset_id=cursor)
                 if not batch:
+                    reached_end = True
                     break
                 scanned += len(batch)
                 last_id = None
@@ -582,16 +617,20 @@ class Worker:
                         break
                 self.post("log", t("online.log.scanning", scanned=scanned, found=len(items)))
                 if last_id is None:
+                    reached_end = True
                     break  # 本页没有可用消息，终止
                 cursor = last_id
                 if len(batch) < SCAN_BATCH:
+                    reached_end = True
                     break  # 已经到底
 
             if not items:
                 self.post("log", t("online.log.no_match"))
             else:
                 self.post("log", t("online.log.batch", n=len(items)))
-            self.post("media_loaded", items, cursor, len(items) < target)
+            # 只有“确实取到聊天末尾”才禁用“继续加载”；扫满 SCAN_MAX_MSGS 时
+            # 仍允许用当前 cursor 继续往后翻，避免大群被误判为没有更多。
+            self.post("media_loaded", items, cursor, reached_end)
             await self.load_thumbs(items)
         except errors.UsernameNotOccupiedError:
             self.post("log", t("online.log.no_such_user"))
@@ -659,14 +698,24 @@ class Worker:
         if client is None:
             raise RuntimeError("Telegram client is not connected")
 
+        class _LimitedBuffer(io.BytesIO):
+            """内存缓冲上限：原图体积未知时也不能让下载无限占用内存。"""
+
+            def write(self, data: bytes) -> int:  # type: ignore[override]
+                if self.tell() + len(data) > VIEWER_MAX_BYTES:
+                    raise OriginalTooLargeError
+                return super().write(data)
+
         def _on_progress(current: int, total: int | None) -> None:
+            if (total is not None and total > VIEWER_MAX_BYTES) or current > VIEWER_MAX_BYTES:
+                raise OriginalTooLargeError
             if progress_cb is not None:
                 try:
                     progress_cb(current, total)
                 except Exception:
                     pass
 
-        buf = io.BytesIO()
+        buf = _LimitedBuffer()
         try:
             await asyncio.wait_for(
                 client.download_media(it.msg, file=buf,

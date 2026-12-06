@@ -82,6 +82,15 @@ def test_secret_store_tolerates_corrupted_ciphertext():
     assert secret_store.unprotect("plain-text") == "plain-text"
 
 
+def test_protect_refuses_plaintext_when_dpapi_unavailable(monkeypatch):
+    """Windows 上 DPAPI 失败时必须报错，绝不能静默把凭据写成明文。"""
+    monkeypatch.setattr(secret_store, "sys",
+                        type("_WinSys", (), {"platform": "win32"}))
+    monkeypatch.setattr(secret_store, "_dpapi", lambda *_a, **_k: None)
+    with pytest.raises(secret_store.SecretProtectionError):
+        secret_store.protect("secret-value-123")
+
+
 def test_secret_store_does_not_double_encrypt():
     once = secret_store.protect("secret-value-123")
     assert secret_store.protect(once) == once
@@ -110,6 +119,27 @@ def test_online_config_encrypts_secret_fields(tmp_path: Path, monkeypatch):
     assert cfg["api_hash"] == "0123456789abcdef0123456789abcdef"
     assert cfg["phone"] == "+8613800000000"
     assert cfg["proxy"] == "socks5://user:pass@127.0.0.1:1080"
+
+
+def test_online_config_skips_secret_when_dpapi_unavailable(tmp_path: Path, monkeypatch):
+    """DPAPI 不可用时宁可丢字段，也不能把 api_hash/手机号明文写盘。"""
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(online_core, "CONFIG_PATH", path)
+
+    def fail(_text: str) -> str:
+        raise secret_store.SecretProtectionError("no dpapi")
+
+    monkeypatch.setattr(secret_store, "protect", fail)
+    online_core.save_config({
+        "api_id": 12345,
+        "api_hash": "should-not-be-plain",
+        "phone": "+8613800000000",
+        "proxy": "socks5://user:pass@127.0.0.1:1080",
+    })
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["api_id"] == 12345
+    for key in ("api_hash", "phone", "proxy"):
+        assert key not in raw, f"{key} 不应以明文落盘"
 
 
 def test_online_config_reads_legacy_plaintext(tmp_path: Path, monkeypatch):

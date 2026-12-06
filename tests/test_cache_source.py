@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -101,6 +102,76 @@ def test_corrupt_index_falls_back_to_empty(tmp_path: Path):
     bad = tmp_path / "bad.json"
     bad.write_text("{ 这不是合法 JSON", encoding="utf-8")
     assert cs.load_index(bad, tmp_path) == {}
+
+
+def test_index_skips_malformed_records(tmp_path: Path):
+    """单条索引记录字段损坏时只跳过该条，不能拖垮整次扫描。"""
+    index_path = tmp_path / "idx.json"
+    index_path.write_text(json.dumps({
+        "tdata": str(tmp_path),
+        "entries": {
+            "ok": {"kind": "image", "ext": ".jpg", "size": 1, "mtime": 1.0},
+            "bad_size": {"kind": "image", "ext": ".jpg", "size": None, "mtime": 1.0},
+            "bad_mtime": {"kind": "image", "ext": ".jpg", "size": 1, "mtime": "x"},
+            "bad_kind": {"kind": 3, "ext": ".jpg", "size": 1, "mtime": 1.0},
+            "not_dict": 3,
+        },
+    }), encoding="utf-8")
+    got = cs.load_index(index_path, tmp_path)
+    assert set(got) == {"ok"}
+    assert got["ok"]["mtime"] == 1.0
+
+
+def test_entries_reports_cache_root_enumeration_error(tmp_path: Path, monkeypatch):
+    """缓存根枚举失败不能被静默当成空目录；记录错误供界面提示并保留旧索引。"""
+    reader = object.__new__(cs.CacheReader)
+    reader.tdata = tmp_path
+
+    def boom(_root):
+        raise OSError("permission denied")
+        yield  # pragma: no cover
+
+    reader._iter_cache_files = boom
+    monkeypatch.setattr(cs.CacheReader, "cache_roots",
+                        lambda _self: [tmp_path / "cache"])
+    assert reader.entries() == []
+    assert reader.entries_errors
+    assert "permission denied" in reader.entries_errors[0]
+
+
+def test_prepare_keeps_index_when_cache_root_fails(tmp_path: Path, monkeypatch):
+    """目录读取失败时本次结果不完整，不能覆盖旧索引。"""
+    class _FakeReader:
+        entries_errors = ["cache: PermissionError: denied"]
+
+        def entries(self):
+            return []
+
+    monkeypatch.setattr(cs, "get_reader", lambda *_a, **_k: _FakeReader())
+    saved: list[tuple] = []
+    monkeypatch.setattr(cs, "save_index", lambda *a, **_k: saved.append(a))
+
+    entries, stats = cs.prepare(tmp_path, "", tmp_path / "idx", tmp_path / "thumbs")
+    assert entries == []
+    assert stats["entries_errors"]
+    assert saved == [], "枚举失败时不应写入新索引"
+
+
+def test_prepare_marks_cancelled_scan(tmp_path: Path, monkeypatch):
+    """取消扫描必须带标记返回，界面才能显示已取消而不是读取完成。"""
+    class _FakeReader:
+        entries_errors: list[str] = []
+
+        def entries(self):
+            return []
+
+    monkeypatch.setattr(cs, "get_reader", lambda *_a, **_k: _FakeReader())
+    cancel = threading.Event()
+    cancel.set()
+    entries, stats = cs.prepare(
+        tmp_path, "", tmp_path / "idx", tmp_path / "thumbs", cancel_event=cancel)
+    assert entries == []
+    assert stats.get("cancelled") is True
 
 
 def test_tdata_is_read_only(tdata_dir: Path, tmp_path: Path):

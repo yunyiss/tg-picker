@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # 固定 22.04：滚动 latest 会抬高 glibc 基线，导致旧发行版无法运行产物。
+        os: [ubuntu-22.04, windows-latest]
         # requires-python 是 >=3.11，这里把三个受支持的版本都跑一遍，
         # 避免"声明的下限"从未被验证过。
         python-version: ["3.11", "3.12", "3.13"]

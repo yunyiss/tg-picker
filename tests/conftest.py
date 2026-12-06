@@ -96,6 +96,8 @@ def _tk_session_root():
     try:
         root = tk.Tk()
     except tk.TclError as exc:          # 无 X/显示服务
+        if os.environ.get("CI"):
+            pytest.fail(f"CI 环境无法创建 Tk，GUI 测试不能静默跳过：{exc}")
         pytest.skip(f"当前环境没有可用的显示器：{exc}")
     root.withdraw()
     yield root

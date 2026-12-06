@@ -92,8 +92,8 @@ class PillButton(tk.Canvas):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
-        self.bind("<Return>", lambda e: self.invoke())
-        self.bind("<space>", lambda e: self.invoke())
+        self.bind("<Return>", self._on_key_invoke)
+        self.bind("<space>", self._on_key_invoke)
         self._redraw()
 
     # ---------- ttk.Button 常用接口 ----------
@@ -122,6 +122,11 @@ class PillButton(tk.Canvas):
         """模拟点击（键盘 Enter / 空格也走这里）。"""
         if self._state != "disabled" and self._command is not None:
             self._command()
+
+    def _on_key_invoke(self, _event) -> str:
+        """键盘触发按钮；返回 break，避免同一按键继续冒泡到 Toplevel 的绑定。"""
+        self.invoke()
+        return "break"
 
     def set_variant(self, variant: str) -> None:
         """切换配色（图标栏的选中 / 未选中态用）。"""

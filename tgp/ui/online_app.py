@@ -93,6 +93,7 @@ DEFAULT_OUT = app_paths.export_dir()   # 与缓存模式共用同一个默认导
 CELL_W, CELL_H = CARD_W, CARD_H   # 单元格画布 = 卡片尺寸
 CELL_PAD = GAP // 2               # 卡片之间的半间距
 PUMP_MS = 80                      # 消息队列轮询间隔（毫秒）
+MAX_ITEMS = 3000                  # 单次会话最多保留的媒体条目，避免反复加载导致内存无界增长
 
 
 def _app_title() -> str:
@@ -130,6 +131,7 @@ class App(LangMixin, GridNavMixin):
         self._spacer_col = 0          # 上一次的右侧 spacer 列号（见 relayout）
         self._thumb_done = 0
         self._thumb_total = 0
+        self._thumb_pending_ids: set[int] = set()
         self._resize_job = None
         self._pump_job = None
         self.who = ""                 # 已登录显示名（供语言切换时重建标签）
@@ -609,6 +611,8 @@ class App(LangMixin, GridNavMixin):
 
     def on_login(self) -> None:
         """校验凭据格式后提交登录任务（首次会走验证码流程）。"""
+        if self.busy:
+            return
         try:
             api_id = int(self.e_api_id.get().strip())
         except ValueError:
@@ -645,6 +649,8 @@ class App(LangMixin, GridNavMixin):
 
     def on_load(self) -> None:
         """清空当前结果并从头加载一批媒体。"""
+        if self.busy:
+            return
         self.items.clear()
         self.by_id.clear()
         self.last_click = None            # 旧下标失效，避免 Shift 连选越界
@@ -656,6 +662,8 @@ class App(LangMixin, GridNavMixin):
 
     def on_load_more(self) -> None:
         """继续加载更早的媒体（沿用当前筛选条件与分页游标）。"""
+        if self.busy:
+            return
         if not self.items:
             self._do_load(more=False)
             return
@@ -663,6 +671,8 @@ class App(LangMixin, GridNavMixin):
 
     def _do_load(self, more: bool) -> None:
         """收集筛选条件并提交加载任务；``more=True`` 时从上次游标继续。"""
+        if self.busy:
+            return
         chat = self.e_chat.get().strip()
         if not chat:
             messagebox.showwarning(_app_title(), t("online.dialog.need_chat"))
@@ -689,6 +699,8 @@ class App(LangMixin, GridNavMixin):
 
     def on_download(self) -> None:
         """下载全部已选中的媒体到输出目录。"""
+        if self.busy:
+            return
         sel = [it for it in self.items if it.selected]
         if not sel:
             messagebox.showinfo(_app_title(), t("online.dialog.nothing_selected"))
@@ -817,6 +829,9 @@ class App(LangMixin, GridNavMixin):
         """清空单元格池（重新加载/关闭时用），避免残留旧条目引用。"""
         self.grid.reset(destroy=True)
         self._viewer_images.clear()      # 换了聊天/重新加载，旧原图缓存不再有意义
+        self._thumb_pending_ids.clear()
+        self._thumb_total = 0
+        self._thumb_done = 0
         for it in self.items:
             it.cell = None
             self._clear_item_refs(it)
@@ -957,6 +972,8 @@ class App(LangMixin, GridNavMixin):
 
         查看器里的「保存」也复用这里，保证两种入口的确认与下载行为一致。
         """
+        if self.busy:
+            return
         out = self.e_out.get().strip() or str(DEFAULT_OUT)
         if not messagebox.askyesno(
             _app_title(), t("online.dialog.confirm_save", out=out, name=item_name(it))
@@ -1201,6 +1218,8 @@ class App(LangMixin, GridNavMixin):
 
     def _grid_save(self) -> None:
         """Ctrl+S：下载已选条目；没有选中时保持安静。"""
+        if self.busy:
+            return
         if any(it.selected for it in self.items):
             self.on_download()
 
@@ -1262,6 +1281,14 @@ class App(LangMixin, GridNavMixin):
     def _msg_media_loaded(self, msg: tuple) -> None:
         """新一批媒体：建格子、重排、更新分页游标与进度基准。"""
         _, items, cursor, exhausted = msg
+        items = list(items)
+        room = MAX_ITEMS - len(self.items)
+        if room <= 0:
+            items = []
+            exhausted = True
+        elif len(items) > room:
+            items = items[:room]
+            exhausted = True
         self.next_offset = cursor or 0
         self.exhausted = bool(exhausted)
         for it in items:
@@ -1270,9 +1297,10 @@ class App(LangMixin, GridNavMixin):
         self.columns = 0
         self.relayout()
         self._update_overview()          # 新一批到位后刷新缩略图数量概览
+        self._thumb_pending_ids = {it.msg_id for it in items}
         self._thumb_total = len(items)
         self._thumb_done = 0
-        self.b_more.configure(state="disabled" if exhausted else "normal")
+        self.b_more.configure(state="disabled" if self.exhausted else "normal")
         self._update_empty_hint()
         if items:
             self.set_status("online.status.loaded", n=len(items))
@@ -1283,7 +1311,10 @@ class App(LangMixin, GridNavMixin):
         """单张缩略图到位（或确认取不到）：替换格子内容并推进进度。"""
         _, mid, img = msg
         it = self.by_id.get(mid)
-        self._thumb_done += 1
+        is_current = mid in self._thumb_pending_ids
+        if is_current:
+            self._thumb_pending_ids.discard(mid)
+            self._thumb_done += 1
         if it is not None and it.cell is not None:
             if img is None:
                 it.thumb_failed = True
@@ -1299,7 +1330,7 @@ class App(LangMixin, GridNavMixin):
             else:
                 it.thumb = img
                 it.photo = None
-        if self._thumb_total:
+        if is_current and self._thumb_total:
             self.set_status("online.status.thumbs",
                             done=self._thumb_done, total=self._thumb_total)
             if self._thumb_done >= self._thumb_total:

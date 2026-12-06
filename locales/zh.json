@@ -103,6 +103,9 @@
   "cache.status.save_done": "保存完成：成功 {ok}，失败 {fail}",
   "cache.status.save_done_failed": "保存完成：成功 {ok}，失败 {fail}（失败原因见日志文件）",
   "cache.status.err": "{title}：{detail}",
+  "cache.status.load_cancelled": "已取消扫描：已显示已读取的 {ok} 个媒体",
+  "cache.status.entries_error": "部分缓存目录读取失败，已保留旧索引",
+  "cache.dialog.entries_error": "部分缓存目录读取失败，本次未更新索引：\n\n{detail}\n\n请检查目录权限或是否被其它程序占用后重试。",
   "cache.status.no_media": "没解析出媒体 · 先在 Telegram Desktop 里查看/播放，再点「重新扫描」",
 
   "cache.dialog.no_tdata": "tdata 目录不存在，请检查路径",

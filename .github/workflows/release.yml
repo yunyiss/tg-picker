@@ -15,14 +15,18 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   # 门禁：发布前先跑与 CI 同款的静态检查与完整测试（含 GUI/Xvfb），
   # 避免"门禁没过也照样发包"。
   gate:
     name: gate（ruff / mypy / pytest）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS 待实机验证后再加回（mac 上 --noconsole 产出 .app，zip 步骤已兼容该差异）
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -103,7 +107,7 @@ jobs:
       - name: 安装运行依赖与 PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt "pyinstaller==6.22.3"
 
       - name: 打包（PyInstaller onedir）
         shell: bash
@@ -138,6 +142,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       # 必须 checkout：gh 需要 git 上下文来推断仓库，缺了 .git 会直接报
       # "failed to run git: fatal: not a git repository"（v0.1.0 那次就是这样失败的）。

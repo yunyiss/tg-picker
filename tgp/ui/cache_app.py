@@ -859,19 +859,49 @@ class CacheApp(LangMixin, GridNavMixin):
         """清理本地缓存（缩略图 / 索引 / 抽帧临时文件），回收磁盘空间。
 
         只删这些**会自动重建**的产物，绝不碰 tdata、也不碰你保存出来的媒体。
-        清理后当前视图的缩略图会按需重新生成，所以只作废内存缓存、不清空已读到的数据。
+        统计与删除都放到后台线程，避免缩略图很多或位于网络盘时卡住界面。
         """
         if self.busy:
             return
-        size = cache_bytes()
+        self.busy = True
+        self.set_busy(True, show_cancel=False)
+
+        def measure() -> None:
+            try:
+                self.ui_q.put(("clean_size", cache_bytes()))
+            except Exception as exc:
+                self.ui_q.put(("clean_failed", f"{exc.__class__.__name__}: {exc}"))
+
+        threading.Thread(target=measure, daemon=True).start()
+
+    def _msg_clean_size(self, msg: tuple) -> None:
+        """后台统计完成：确认后再启动删除。"""
+        _, size = msg
         if size <= 0:
+            self.busy = False
+            self.set_busy(False)
             messagebox.showinfo(_app_title(), t("cache.dialog.clean_nothing"))
             return
         if not messagebox.askyesno(
             _app_title(), t("cache.dialog.confirm_clean", size=human_size(size))
         ):
+            self.busy = False
+            self.set_busy(False)
             return
-        freed = clean_cache()
+
+        def work() -> None:
+            try:
+                self.ui_q.put(("clean_done", clean_cache(size)))
+            except Exception as exc:
+                self.ui_q.put(("clean_failed", f"{exc.__class__.__name__}: {exc}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _msg_clean_done(self, msg: tuple) -> None:
+        """缓存删除完成：复位状态并刷新可见区。"""
+        _, freed = msg
+        self.busy = False
+        self.set_busy(False)
         # 顺序很关键：先隐藏图元（解除 Canvas 对 Tk 图像的引用）再丢弃内存缩略图，
         # 反了会留下悬空引用，之后 itemconfigure 会持续报 image doesn't exist。
         self.grid.clear()  # type: ignore[union-attr]
@@ -882,6 +912,13 @@ class CacheApp(LangMixin, GridNavMixin):
         self.thumbs_ready = 0
         self.refresh_view()          # 可见区按需重新生成缩略图
         self.set_status("cache.status.cleaned", size=human_size(freed))
+
+    def _msg_clean_failed(self, msg: tuple) -> None:
+        """缓存清理失败：复位状态并显示原因。"""
+        _, detail = msg
+        self.busy = False
+        self.set_busy(False)
+        messagebox.showerror(_app_title(), detail)
 
     def _reset_grid_data(self) -> None:
         """清空网格与缩略图内存（不删磁盘缓存）。"""
@@ -1430,7 +1467,7 @@ class CacheApp(LangMixin, GridNavMixin):
         ``on_done(ok, detail)`` 可选：导出结束（成功或失败）后回调，
         供查看器在自己的窗口里显示保存结果。
         """
-        if self._exporting:
+        if self.busy or self._exporting:
             return
         out = self.e_out.get().strip()
         if not out:
@@ -1562,7 +1599,7 @@ class CacheApp(LangMixin, GridNavMixin):
 
     def on_save(self) -> None:
         """保存选中项：二次确认后在后台线程解密写出到输出目录。"""
-        if self.busy:
+        if self.busy or self._exporting:
             return
         if not self.selected:
             messagebox.showinfo(_app_title(), t("cache.dialog.nothing_selected"))
@@ -1657,6 +1694,17 @@ class CacheApp(LangMixin, GridNavMixin):
         self.update_count()          # 同步顶栏概览与计数
         # 读取完成后把键盘焦点交给网格：方向键/空格/回车无需先点一下
         self.canvas.focus_set()
+        if stats.get("cancelled"):
+            self.set_status("cache.status.load_cancelled", ok=stats["ok"])
+            save_config({"tdata": str(tdata)})
+            return
+        if stats.get("entries_errors"):
+            detail = "\n".join(stats["entries_errors"])
+            self.set_status("cache.status.entries_error")
+            messagebox.showwarning(
+                _app_title(), t("cache.dialog.entries_error", detail=detail))
+            save_config({"tdata": str(tdata)})
+            return
         reused = stats["reused"]
         self.set_status(
             "cache.status.load_done",
@@ -1722,8 +1770,11 @@ class CacheApp(LangMixin, GridNavMixin):
         self._status_fn = (lambda k=key, d=detail: t("cache.status.err", title=t(k), detail=d))
         self.l_status.configure(text=self._status_fn())
 
-    def set_busy(self, busy: bool) -> None:
-        """切换忙碌态：禁用会引发重入的几个按钮。"""
+    def set_busy(self, busy: bool, *, show_cancel: bool = True) -> None:
+        """切换忙碌态：禁用会引发重入的几个按钮。
+
+        ``show_cancel=False`` 用于清理缓存这类不可取消的任务，避免出现误导性的取消按钮。
+        """
         state = "disabled" if busy else "normal"
         self.b_save.configure(
             state="disabled" if (busy or not self.selected) else "normal")
@@ -1731,7 +1782,7 @@ class CacheApp(LangMixin, GridNavMixin):
         self.b_reload.configure(state=state)
         self.b_clean.configure(state=state)
         # 取消按钮只在任务进行时出现并可用；空闲时整颗按钮隐藏
-        if busy:
+        if busy and show_cancel:
             self.b_cancel.configure(state="normal")
             self.b_cancel.pack(side="right", padx=(0, 6))
         else:

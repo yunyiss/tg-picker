@@ -26,10 +26,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageFile
 
@@ -48,6 +50,10 @@ _log = logging.getLogger(LOG_NAME)
 # THUMB（缩略图边长上限）与卡片几何同源，见 ui_kit——两个模式共用一套数值。
 HEAD_BYTES = 64 * 1024          # 索引阶段嗅探时解密的前缀长度
 MAX_DECRYPT_BYTES = 512 * 1024 * 1024
+
+# 导出串行化：批量保存与查看器单条导出可能来自不同线程；若不串行，
+# unique_path 的“先判断再创建”会存在竞态，极端情况下两个线程选到同一目标名。
+_EXPORT_LOCK = threading.Lock()
 
 # 视频首帧提取：把解密后的明文写成临时文件，交给 ffmpeg 抽一帧。
 # ffmpeg 的查找顺序见 ffmpeg_exe()：imageio-ffmpeg（开发）→ 自带的 ffmpeg
@@ -322,7 +328,7 @@ def _import_decryptor():
             CacheDecryptor,
             iter_cache_files,
         )
-        from tg_scoop.exceptions import PasswordRequiredError
+        from tg_scoop.exceptions import DecryptionError, PasswordRequiredError
         from tg_scoop.tdata_reader import TdataReader
     except Exception as exc:  # pragma: no cover
         raise CacheError(t("cs.err_import", exc=exc)) from exc
@@ -332,6 +338,7 @@ def _import_decryptor():
         iter_cache_files,
         PasswordRequiredError,
         TDEF_DATA_OFFSET,
+        DecryptionError,
     )
 
 
@@ -397,11 +404,13 @@ class CacheReader:
             iter_cache_files,
             password_required_error,
             tdef_offset,
+            decryption_error,
         ) = _import_decryptor()
         self.tdata = tdata
         self._iter_cache_files = iter_cache_files
         self._tdef_offset = tdef_offset
         self._reader = tdata_reader_cls(tdata)
+        self.entries_errors: list[str] = []
         try:
             if tdata_passcode.has_kd2(tdata):
                 local_key = tdata_passcode.read_kd2_local_key(tdata, passcode)
@@ -414,6 +423,11 @@ class CacheReader:
                 detail = exc.detail or "argon2id"
                 raise UnsupportedPasscodeError(
                     t("cs.err_passcode_unsupported", kdf=detail)) from exc
+            raise WrongPasscodeError(t("cs.err_passcode_wrong")) from exc
+        except (decryption_error, ValueError, KeyError, IndexError) as exc:
+            # 旧格式密码错误时 vendor 抛 DecryptionError；KD2 结构损坏则可能是
+            # ValueError（截断的 wrap、非法 scrypt 参数等）。统一归类为“密码错误
+            # 或数据损坏”，避免界面只显示通用的 DecryptionError。
             raise WrongPasscodeError(t("cs.err_passcode_wrong")) from exc
         self._decryptor = cache_decryptor_cls(local_key)
 
@@ -428,28 +442,33 @@ class CacheReader:
         return roots
 
     def entries(self) -> list[CacheEntry]:
-        """列出全部候选缓存文件（跳过 version/binlog 等索引文件）。"""
+        """列出全部候选缓存文件（跳过 version/binlog 等索引文件）。
+
+        某个缓存根枚举失败（权限、IO 错误等）不会被静默当成空目录：记录到
+        ``entries_errors``，调用方据此保留旧索引并向用户提示。
+        """
         out: list[CacheEntry] = []
+        self.entries_errors = []
         for root in self.cache_roots():
             try:
-                files = list(self._iter_cache_files(root))
-            except Exception:
-                continue
-            for p in files:
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                try:
-                    rel = str(p.relative_to(self.tdata))
-                except ValueError:
-                    rel = p.name
-                out.append(
-                    CacheEntry(
-                        cache_path=p, rel=rel, label=root.name,
-                        mtime=st.st_mtime, enc_size=st.st_size,
+                for p in self._iter_cache_files(root):
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    try:
+                        rel = str(p.relative_to(self.tdata))
+                    except ValueError:
+                        rel = p.name
+                    out.append(
+                        CacheEntry(
+                            cache_path=p, rel=rel, label=root.name,
+                            mtime=st.st_mtime, enc_size=st.st_size,
+                        )
                     )
-                )
+            except Exception as exc:
+                self.entries_errors.append(f"{root}: {exc.__class__.__name__}: {exc}")
+                _log.warning("枚举缓存目录失败：%s（%s）", root, exc)
         return out
 
     def decrypt(self, path: Path) -> bytes:
@@ -510,14 +529,38 @@ def get_reader(tdata: Path, passcode: str = "") -> CacheReader:
 # 索引与缩略图
 # ---------------------------------------------------------------------------
 def load_index(index_path: Path, tdata: Path) -> dict:
-    """读取索引；tdata 路径变化则视为失效。"""
+    """读取索引；tdata 路径变化则视为失效。
+
+    索引只是可重建缓存，任何字段损坏都不应让整次扫描崩掉：顶层结构不对、
+    单条记录缺字段或类型异常时，跳过坏数据，其余记录继续复用。
+    """
     try:
         data = json.loads(Path(index_path).read_text(encoding="utf-8"))
     except Exception:
         return {}
-    if str(data.get("tdata", "")) != str(tdata):
+    if not isinstance(data, dict) or str(data.get("tdata", "")) != str(tdata):
         return {}
-    return data.get("entries", {}) or {}
+    raw_entries = data.get("entries", {})
+    if not isinstance(raw_entries, dict):
+        return {}
+
+    clean: dict[str, dict] = {}
+    for rel, rec in raw_entries.items():
+        if not isinstance(rel, str) or not isinstance(rec, dict):
+            continue
+        try:
+            mtime = float(rec.get("mtime", -1))
+            size = int(rec.get("size", 0))
+        except (TypeError, ValueError):
+            continue
+        if mtime < 0 or size < 0:
+            continue
+        kind = rec.get("kind", "")
+        ext = rec.get("ext", "")
+        if not isinstance(kind, str) or not isinstance(ext, str):
+            continue
+        clean[rel] = {**rec, "mtime": mtime, "size": size, "kind": kind, "ext": ext}
+    return clean
 
 
 def save_index(index_path: Path, tdata: Path, entries: dict) -> None:
@@ -653,7 +696,11 @@ def prepare(
     total = len(entries)
     new_index: dict = {}
     result: list[CacheEntry] = []
-    stats = {"total": total, "ok": 0, "reused": 0, "skipped": 0, "failed": 0}
+    stats: dict[str, Any] = {
+        "total": total, "ok": 0, "reused": 0, "skipped": 0, "failed": 0}
+    if reader.entries_errors:
+        # 有目录枚举失败：本次结果可能不完整，不能覆盖旧索引。
+        stats["entries_errors"] = list(reader.entries_errors)
 
     # ---- 1) 串行决策（零 IO 或仅一次 stat）：复用 / 过滤的直接定案 ----
     keys: list[str] = []
@@ -730,7 +777,11 @@ def prepare(
         pool.shutdown(wait=True, cancel_futures=True)
 
     if cancel_event is not None and cancel_event.is_set():
-        # 被取消：不写索引，避免把"扫到一半"的结果落盘（下次启动会重新解密）
+        # 被取消：不写索引，避免把"扫到一半"的结果落盘（下次启动会重新解密）。
+        stats["cancelled"] = True
+        return result, stats
+    if stats.get("entries_errors"):
+        # 有目录读取失败：保留旧索引，避免把失败根目录的记录冲掉。
         return result, stats
     save_index(index_path, tdata, new_index)
     return result, stats
@@ -818,24 +869,25 @@ def export_one(it: MediaItem, out_dir: Path, tdata: Path, passcode: str,
     target_dir.mkdir(parents=True, exist_ok=True)
     if reader is None:
         reader = get_reader(tdata, passcode)
-    dest = unique_path(target_dir / it.name)
-    # 先写同目录临时文件，成功后原子改名：中途失败/取消时不会在输出目录
-    # 留下"看着正常、其实是半截"的坏文件（与 API 模式同一套做法）。
-    tmp = unique_path(dest.with_name(dest.name + ".part"))
-    try:
-        # 分块流式写出（避免把整份明文读进内存）；输出与整份解密逐字节一致。
-        with open(tmp, "wb") as f:
-            for chunk in reader.iter_decrypted(it.entry.cache_path):
-                f.write(chunk)
-        os.replace(tmp, dest)
-    finally:
+    with _EXPORT_LOCK:
+        dest = unique_path(target_dir / it.name)
+        # 先写同目录临时文件，成功后原子改名：中途失败/取消时不会在输出目录
+        # 留下"看着正常、其实是半截"的坏文件（与 API 模式同一套做法）。
+        tmp = unique_path(dest.with_name(dest.name + ".part"))
         try:
-            if tmp.exists():
-                tmp.unlink()
+            # 分块流式写出（避免把整份明文读进内存）；输出与整份解密逐字节一致。
+            with open(tmp, "wb") as f:
+                for chunk in reader.iter_decrypted(it.entry.cache_path):
+                    f.write(chunk)
+            os.replace(tmp, dest)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        try:
+            os.utime(dest, (it.mtime, it.mtime))
         except OSError:
             pass
-    try:
-        os.utime(dest, (it.mtime, it.mtime))
-    except OSError:
-        pass
-    return dest
+        return dest

@@ -18,4 +18,4 @@ telethon>=1.34,<2
 #   socks5/socks4 走 PySocks；http 走 python-socks
 # 与其它依赖一致加版本上界：下一个大版本可能引入不兼容改动，届时显式适配后再放开。
 PySocks>=1.7,<2
-python-socks>=2.4,<3
+python-socks>=2.4,<4

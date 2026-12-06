@@ -295,7 +295,9 @@ def _launch(cmd: list[str], env: dict[str, str]) -> bool:
     except OSError:
         return False
     try:
-        return proc.wait(timeout=1.5) == 0   # 很快退出：以退出码定成败
+        # 只留很短的启动观察窗口：文件管理器正常会长期运行，超过窗口即视为成功。
+        # 原先等 1.5 秒会在 Linux 上把 Tk 主线程卡住；0.2 秒足以捕获“立刻非 0 退出”。
+        return proc.wait(timeout=0.2) == 0
     except subprocess.TimeoutExpired:
         return True                          # 仍在运行（文件管理器窗口）→ 成功
 

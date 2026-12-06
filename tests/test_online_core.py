@@ -153,6 +153,25 @@ def test_fetch_original_reports_progress() -> None:
         worker.shutdown()
 
 
+def test_fetch_original_aborts_when_unknown_size_exceeds_limit(monkeypatch) -> None:
+    """体积未知时也不能无界下载：超过上限应立即中止并抛特定异常。"""
+    monkeypatch.setattr(oc, "VIEWER_MAX_BYTES", 10)
+
+    class _OversizedClient:
+        async def download_media(self, _msg, file=None,
+                                 progress_callback=None, **_kw):
+            file.write(b"x" * 11)
+            return file
+
+    worker = oc.Worker(queue.Queue())
+    try:
+        worker.client = _OversizedClient()
+        with pytest.raises(oc.OriginalTooLargeError):
+            asyncio.run(worker.fetch_original(_photo(size=None)))
+    finally:
+        worker.shutdown()
+
+
 def test_fetch_original_times_out(monkeypatch) -> None:
     """断网时底层连接可能长时间不返回：必须有明确超时，界面才能提示重试。"""
     monkeypatch.setattr(oc, "VIEWER_DOWNLOAD_TIMEOUT", 0.05)
