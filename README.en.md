@@ -65,6 +65,9 @@ Then double-click **`run.cmd`** and pick a mode on the selection screen:
 
 > **Requirements**: Python 3.11+ (tested on 3.13); a desktop environment with Tk
 > (bundled with the official Windows installer).
+>
+> **Prebuilt packages**: Windows `tg-picker-<version>-win64.zip`, Linux
+> `tg-picker-<version>-linux-x64.zip`; unzip and run `tg-picker.exe` / `tg-picker`.
 
 ---
 
@@ -74,18 +77,22 @@ Then double-click **`run.cmd`** and pick a mode on the selection screen:
 |---|---|---|
 | `Pillow` | Decode/scale images, GUI display | ~15 MB |
 | `pycryptodome` | AES decryption of the `tdata` cache | ~7 MB |
-| `imageio-ffmpeg` | Extract the first video frame (bundles a static ffmpeg, **no system ffmpeg needed**) | ~84 MB |
+| `argon2-cffi` | Telegram 7.3.1 local passcode (KD2 / Argon2id) | ~1 MB |
+| `imageio-ffmpeg` | First-frame extraction when running from source (bundles a static ffmpeg) | ~84 MB |
 | `telethon` | Only needed by the online picker (method ②) | ~13 MB |
+| `PySocks` / `python-socks` | Optional proxy support in API mode (socks5 / http) | <1 MB |
 
 ```cmd
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 ```
 
-> If you only use local cache mode (method ①), you can drop `telethon` — just delete
-> that line from `requirements.txt` and save about 13 MB. The unified launcher imports
-> **lazily**: local cache mode never pulls in `telethon`, and API mode never pulls in
-> the tdata decryption chain.
+> `imageio-ffmpeg` is only used when running **from source**; release packages use the
+> bundled trimmed ffmpeg (~5 MB) and exclude `imageio-ffmpeg`, so downloads are much
+> smaller than the sum above (see DEVELOPMENT section 7). If you only use local cache
+> mode (method ①), you can drop `telethon` and save about 13 MB. The unified launcher
+> imports **lazily**: local cache mode never pulls in `telethon`, and API mode never
+> pulls in the tdata decryption chain.
 
 ---
 
@@ -102,25 +109,27 @@ bulk-export with another tool first.
    locations are probed automatically; you can also click **Browse**); if you set a
    Telegram **passcode**, enter it (the new 7.3.1 passcode format is supported; wrong passcode
    and unsupported formats are reported separately)
-3. The first screen keeps only the main flow: **tdata / passcode / Start scan**.
-   Click **Show options** to expand the advanced options:
-   - **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
-     jpg / png / gif / webp). The **Select all** box toggles them all at once and turns to
-     the **partial** state when only some are checked; unchecked formats are **never
-     scanned** (no decryption, no thumbnails, not in this run's results) — scan jpg only
-     and only jpg comes out. Index records and thumbnails already known for other formats
-     are **kept**, so switching back to All never re-scans (still sub-second)
-   - **Save content** (All / Images / Videos) sets what is previewed and saved
-   - **Performance** (Conservative 1 thread / Balanced recommended / Turbo all cores) sets
-     the **concurrency for both the scan and the thumbnails** and is auto-matched to this
-     machine's hardware on launch (low-spec devices are clamped so it never over-threads);
-     a cold scan measured 12.6s → 4.8s
-   - **Split by date** — store files in date-based subfolders
-   - **Name template** — customize output file names with `{stem}` `{date}` `{time}`
-     `{datetime}` `{msg_id}` `{kind}` `{size}`; empty = default name, extension is appended
-   - **Skip previously saved files** (on by default) — checks item identity and content
-     before saving and asks whether to skip duplicates
-   - **Clear cache** — reclaim the index and thumbnail disk space
+3. The sidebar groups tasks into **Source / Filter & sort / Advanced settings**:
+   - **Source**: `tdata folder`, **passcode**, **Start scan / Rescan**
+   - **Filter & sort**: **Save content** (All / Images / Videos) and **Sort**
+     (date / size / source)
+   - **Advanced settings** (collapsed by default; click **Show options**):
+     - **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
+       jpg / png / gif / webp). The **Select all** box toggles them all at once and turns to
+       the **partial** state when only some are checked; unchecked formats are **never
+       scanned** (no decryption, no thumbnails, not in this run's results) — scan jpg only
+       and only jpg comes out. Index records and thumbnails already known for other formats
+       are **kept**, so switching back to All never re-scans (still sub-second)
+     - **Performance** (Conservative 1 thread / Balanced recommended / Turbo all cores) sets
+       the **concurrency for both the scan and the thumbnails** and is auto-matched to this
+       machine's hardware on launch (low-spec devices are clamped so it never over-threads);
+       a cold scan measured 12.6s → 4.8s
+     - **Split by date** — store files in date-based subfolders
+     - **Name template** — customize output file names with `{stem}` `{date}` `{time}`
+       `{datetime}` `{msg_id}` `{kind}` `{size}`; empty = default name, extension is appended
+     - **Skip previously saved files** (on by default) — checks item identity and content
+       before saving and asks whether to skip duplicates
+     - **Clear cache** — reclaim the index and thumbnail disk space
 4. Click **Start scan** — nothing is scanned automatically on launch (so it never
    decrypts everything on startup); about 5–13 seconds the first time (thumbnails are
    generated, depending on the gear and machine), then roughly 0.6–1.2 seconds on later
@@ -204,16 +213,19 @@ never scrolled past in the client).
 1. Double-click `run.cmd` and click **"API mode"** on the selection screen; enter
    api_id / api_hash / phone (`+8613800000000` format) → **Sign in / Connect**.
    The proxy is optional and lives under **More settings**
-2. Enter the code from the Telegram app in the **Code / password** row (two-step
+2. After signing in, the account form collapses and the **Load** section appears;
+   the account section keeps "Signed in: xxx" and a **Switch account** entry that
+   reopens the form
+3. Enter the code from the Telegram app in the **Code / password** row (two-step
    verification asks for the password as well)
-3. Enter the group/channel (`@username`, a `t.me` link, an invite link, or a numeric ID)
+4. Enter the group/channel (`@username`, a `t.me` link, an invite link, or a numeric ID)
    → **Load media**
-4. Click to select; **double-click** (or press **Enter**) to open the viewer: the thumbnail
+5. Click to select; **double-click** (or press **Enter**) to open the viewer: the thumbnail
    appears first and the original is downloaded only after you click **Load original**;
    **Save** in the viewer saves the current item (with confirmation). You can also use
    **Save selected** at the bottom for a batch. The save button is disabled without a
    selection; **Cancel** only appears while loading or downloading
-5. **Show log** in the command bar opens the drawer; drag its top handle to resize, and
+6. **Show log** in the command bar opens the drawer; drag its top handle to resize, and
    drag it all the way down to collapse. Results are written there; it opens automatically
    on failures or skips, and **View report** opens the report window on demand and allows retrying failures.
 
@@ -314,6 +326,7 @@ On first run you choose where data is stored (delete that folder to clean everyt
 | `cache_index.json` | Cache index (deleting it forces a full re-decrypt) |
 | `tmp_video/` | Temporary directory for video frame extraction (cleaned up automatically) |
 | `cache_config.json` | Remembers the last paths and preferences |
+| `dedupe.json` | Save-dedupe index (shared by both modes; safe to delete, only loses history) |
 | `language.json` | Language preference (shared by both tools) |
 | `logs/` | Startup and error log (written by the app when it runs without a console — check here first if a tool will not start) |
 | `tg_picker_session.session`, `config.json` | Session and credentials for the online picker (**do not share**) |

@@ -25,6 +25,7 @@ tg-picker/
 │  │  ├─ naming.py                输出文件命名模板渲染
 │  │  ├─ filters.py               筛选表达式解析与匹配
 │  │  ├─ dedupe.py                保存历史索引（身份 + SHA-256 去重）
+│  │  ├─ save_report.py           保存报告：逐条状态、跳过/失败、仅异常时落盘
 │  │  ├─ secret_store.py          Windows DPAPI 凭据加解密
 │  │  └─ tdata_passcode.py        Telegram 7.3.1 KD2 本地密码适配
 │  └─ ui/
@@ -40,6 +41,7 @@ tg-picker/
 │     ├─ grid_focus.py            网格键盘焦点与按键分发
 │     ├─ image_cache.py           查看器原图/预览 LRU 缓存
 │     ├─ log_drawer.py            两模式共用日志抽屉（拖拽高度、报告展示）
+│     ├─ report_window.py         保存报告窗口（失败项查看与重试）
 │     ├─ firstrun.py              首次数据位置选择
 │     ├─ launcher.py              模式选择
 │     ├─ cache_app.py             本地缓存模式 GUI
@@ -66,6 +68,7 @@ tg-picker/
 | `tgp/core/naming.py` | 输出文件命名模板：占位符替换、大小格式化与 Windows 文件名净化 |
 | `tgp/core/filters.py` | 筛选表达式：`size/date/kind/ext/name` 解析、校验与匹配 |
 | `tgp/core/dedupe.py` | 保存历史索引：身份键 + SHA-256，原子落盘；保存前查重、保存后登记 |
+| `tgp/core/save_report.py` | 保存报告：逐条状态（成功/跳过/失败/取消）、摘要与 JSON 落盘；全部成功时不生成 |
 | `tgp/core/secret_store.py` | Windows DPAPI 凭据加解密；非 Windows 原样返回，交给文件权限 |
 | `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 本地密码（Argon2id/scrypt）适配；旧格式交给 tg-scoop |
 | `launcher.py` | 根入口薄壳：调用 `tgp.ui.launcher.main()` |
@@ -78,6 +81,7 @@ tg-picker/
 | `tgp/ui/grid_focus.py` | 网格键盘焦点模型与按键分发 |
 | `tgp/ui/image_cache.py` | 查看器原图/预览 LRU 缓存 |
 | `tgp/ui/log_drawer.py` | 两模式共用日志抽屉：开关、拖拽高度、报告与失败项展示 |
+| `tgp/ui/report_window.py` | 保存报告窗口：逐条状态、打开所在目录、失败项重试 |
 | `tgp/ui/dpi.py` | DPI 换算与默认窗口尺寸 |
 | `tgp/ui/icons.py` | 统一线性图标绘制 |
 | `tgp/ui/cache_app.py` | **本地缓存模式** GUI（方法①） |
@@ -218,6 +222,8 @@ python -m venv .venv
 | `tests/test_naming.py` | 命名模板：空模板保持默认、全部占位符、扩展名不重复、非法字符净化 | 无 |
 | `tests/test_filters.py` | 筛选表达式：各字段解析、类型/扩展名归一、日期与大小边界、错误码 | 无 |
 | `tests/test_dedupe.py` | 去重索引读写；缓存与 API 保存跳过身份/摘要重复项 | 无 |
+| `tests/test_save_report.py` | 保存报告：逐条状态、跳过/失败/取消统计、仅异常时生成 JSON | 无 |
+| `tests/test_report_window.py` | 报告窗口：构建、逐条展示、失败项重试回调 | 需显示器 |
 | `tests/test_cache_service.py` | 缓存服务无 Tk 导入、可清理产物路径 | 无 |
 | `tests/test_security.py` | DPAPI 配置加解密、日志脱敏、配置原子写入、Windows 保留设备名 | 无 |
 | `tests/test_tdata_passcode.py` | 7.3.1 KD2 本地密码：Argon2id / scrypt / 旧 PBKDF2 回退 / 错误映射 | 无（合成夹具）；真实 tdata 用例可选 |

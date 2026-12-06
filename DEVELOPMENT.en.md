@@ -26,11 +26,23 @@ tg-picker/
 │  │  ├─ naming.py                output name template rendering
 │  │  ├─ filters.py               filter-expression parsing and matching
 │  │  ├─ dedupe.py                save-history index (identity + SHA-256)
-│  │  └─ secret_store.py          Windows DPAPI credential encryption
+│  │  ├─ save_report.py           save report (per-item status, only on issues)
+│  │  ├─ secret_store.py          Windows DPAPI credential encryption
+│  │  └─ tdata_passcode.py        Telegram 7.3.1 KD2 local-passcode support
 │  └─ ui/
 │     ├─ lang.py                  language mechanism (LangMixin)
 │     ├─ style.py                 shared palette and ttk styles
+│     ├─ icons.py                 shared line-icon drawing
+│     ├─ dpi.py                   DPI scaling and default window geometry
+│     ├─ shell.py                 workbench shell (top bar/sidebar/command bar/grid/actions)
+│     ├─ widgets.py               PillButton / EmptyState
+│     ├─ card_renderer.py         thumbnail card rendering
+│     ├─ virtual_grid.py          Canvas virtualized thumbnail grid
+│     ├─ viewer.py                shared media viewer
+│     ├─ grid_focus.py            grid keyboard focus and key dispatch
+│     ├─ image_cache.py           viewer original/preview LRU cache
 │     ├─ log_drawer.py            shared log drawer (drag height, report display)
+│     ├─ report_window.py         save-report window (failure retry)
 │     ├─ firstrun.py              first-run data-location chooser
 │     ├─ launcher.py              mode selection
 │     ├─ cache_app.py             local cache mode GUI
@@ -59,6 +71,7 @@ tg-picker/
 | `tgp/core/naming.py` | Output name template: placeholder substitution, size formatting, Windows filename sanitizing |
 | `tgp/core/filters.py` | Filter expression: parse/validate `size/date/kind/ext/name` and match items |
 | `tgp/core/dedupe.py` | Save-history index: identity key + SHA-256, atomic persistence, skip/record on save |
+| `tgp/core/save_report.py` | Save report: per-item status (ok/skipped/failed/cancelled), summary and JSON persistence; only written when there are issues |
 | `tgp/core/secret_store.py` | Windows DPAPI credential encryption; passthrough elsewhere (file permissions apply) |
 | `tgp/core/tdata_passcode.py` | Telegram 7.3.1 KD2 local-passcode support (Argon2id/scrypt); legacy format stays in tg-scoop |
 | `launcher.py` | Thin root entry: calls `tgp.ui.launcher.main()` |
@@ -67,7 +80,11 @@ tg-picker/
 | `tgp/ui/widgets.py` | Custom widgets: `PillButton`, `EmptyState` |
 | `tgp/ui/card_renderer.py` | Thumbnail card rendering and info line |
 | `tgp/ui/virtual_grid.py` | Canvas virtualized thumbnail grid (reuses visible cells) |
+| `tgp/ui/viewer.py` | Shared media viewer: zoom/pan, on-demand original, progress/timeout/cancel, save feedback |
+| `tgp/ui/grid_focus.py` | Grid keyboard focus model and key dispatch |
+| `tgp/ui/image_cache.py` | Viewer original/preview LRU cache |
 | `tgp/ui/log_drawer.py` | Shared log drawer: show/hide, drag height, save reports and failure lines |
+| `tgp/ui/report_window.py` | Save-report window: per-item status, open containing folder, retry failures |
 | `tgp/ui/dpi.py` | DPI scaling and default window geometry |
 | `tgp/ui/icons.py` | Shared line-icon drawing |
 | `tgp/ui/cache_app.py` | **Local cache mode** GUI (method ①) |
@@ -87,6 +104,7 @@ tg-picker/
 | `tests/` | pytest test suite (see section 6) |
 | `LICENSE` | MIT license + third-party attribution + disclaimer |
 | `THIRD-PARTY-NOTICES.txt` | Third-party notices shipped inside the release: the bundled trimmed FFmpeg's LGPL license, source URL and rebuild recipe |
+| `licenses/` | Full third-party license texts shipped with the release (Python, Tcl/Tk, OpenSSL, Pillow, Telethon, etc.) |
 | `CHANGELOG.md` | Change log (Chinese) |
 | `README.md` / `README.en.md` | User-facing documentation (Chinese / English) |
 | `DEVELOPMENT.md` / `DEVELOPMENT.en.md` | This document (development docs, Chinese / English) |
@@ -141,7 +159,7 @@ key** with different text:
 All string lookups in code go through `i18n.t("key", name=value)`:
 
 ```python
-from i18n import t
+from tgp.i18n import t
 self.b_save.configure(text=t("cache.bottom.save_n", n=3))   # → Save selected (3)
 ```
 
@@ -205,7 +223,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pytest -m "not gui"      :: skip the display-dependent GUI tests
 .venv\Scripts\python.exe -m pytest -m gui            :: GUI tests only
 .venv\Scripts\python.exe -m ruff check .             :: static checks
-.venv\Scripts\python.exe -m mypy                     :: type checks (10 pure-logic modules)
+.venv\Scripts\python.exe -m mypy                     :: type checks (13 pure-logic modules)
 ```
 
 > For debugging you can also run **`python launcher.py`** directly: launching from a terminal keeps
@@ -217,6 +235,11 @@ python -m venv .venv
 | `tests/test_cache_source.py` | decryptor discovery, LocalKey derivation, enumerate/decrypt/sniff/thumbnail, index round-trip and invalidation, tdata read-only | real tdata |
 | `tests/test_cache_picker_logic.py` | loading the cache, output-type filter, saving (including no-overwrite on name clash), date subfolders, single-item export, cache cleaning (artifacts only), index reuse rate | real tdata |
 | `tests/test_online_core.py` | API core imports without Tk; proxy/naming helpers | none |
+| `tests/test_naming.py` | Name templates: empty template keeps defaults, all placeholders, no duplicate extension, invalid-character sanitizing | none |
+| `tests/test_filters.py` | Filter expressions: field parsing, kind/extension normalization, date and size bounds, error codes | none |
+| `tests/test_dedupe.py` | Dedupe index I/O; cache/API saves skip identity or digest duplicates | none |
+| `tests/test_save_report.py` | Save report: per-item status, skipped/failed/cancelled stats, JSON only when there are issues | none |
+| `tests/test_report_window.py` | Report window: build, per-item rows, retry callback for failures | display |
 | `tests/test_cache_service.py` | cache service imports without Tk; rebuildable artifact paths | none |
 | `tests/test_security.py` | DPAPI config encryption, log redaction, atomic config writes, Windows reserved device names | none |
 | `tests/test_tdata_passcode.py` | 7.3.1 KD2 local passcode: Argon2id / scrypt / legacy PBKDF2 fallback / error mapping | none (synthetic fixtures); optional real-tdata case |
@@ -263,9 +286,16 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 - On Windows, run step 1 under **Git Bash + MinGW-w64** (`gcc` / `nasm` / `mingw32-make`).
   Note: inside Git Bash, `find` is shadowed by Windows' `find.exe` (`FIND: Parameter format not
   correct`); run `export PATH="/usr/bin:/bin:$PATH"` first (CI uses an msys2 shell and is unaffected).
-- Pushing a tag (`v*`) triggers `.github/workflows/release.yml`, which currently builds on
-  `ubuntu` / `windows`, zips each bundle and attaches them to a GitHub Release (macOS is
-  held back until it can be verified on real hardware).
+- Pushing a tag (`v*`) triggers `.github/workflows/release.yml`:
+  - `gate` runs ruff / mypy / pytest and verifies that the tag matches the
+    `pyproject.toml` version
+  - `ubuntu-22.04` / `windows-latest` build once each; artifacts are named
+    `tg-picker-<version>-linux-x64.zip` / `tg-picker-<version>-win64.zip`
+  - `publish` collects the artifacts, writes `SHA256SUMS.txt` and creates a **draft**
+    Release; review its notes and assets on GitHub before publishing
+  - a manual `workflow_dispatch` only builds and uploads workflow artifacts, without
+    creating a Release
+  - macOS will be added back to the matrix once it can be verified on real hardware
 - **Binaries are not committed**: the repo holds only the build scripts and the `configure`
   recipe (`packaging/build_ffmpeg.sh`); `dist/` and `build/` are git-ignored.
 
@@ -276,9 +306,9 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 - `ruff` runs only deterministic checks (`E/F/I/UP/B`, plus McCabe complexity `C90 <= 15` and
   naming `N`) and performs **no** reformatting; `_vendor/` is excluded.
 - `mypy` covers only the **pure-logic** modules (`core/cache_source`, `core/cache_service`,
-  `core/online_core`, `core/secret_store`, `core/tdata_passcode` and the shared leaf modules
-  `ui_kit` / `ui/lang` / `ui/style` / `i18n` / `app_paths`); the two large GUI files are not
-  included yet.
+  `core/online_core`, `core/naming`, `core/filters`, `core/dedupe`, `core/secret_store`,
+  `core/tdata_passcode` and the shared leaf modules `ui_kit` / `ui/lang` / `ui/style` /
+  `i18n` / `app_paths`); the two large GUI files are not included yet.
 - Line endings are enforced by `.gitattributes`: source and config are LF, `.cmd`/`.bat`
   are CRLF. If you cloned the repository before these rules existed, normalise once:
 
