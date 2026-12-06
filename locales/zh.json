@@ -68,6 +68,9 @@
 
   "cache.section.source": "数据源",
   "cache.section.view": "筛选与排序",
+  "cache.section.advanced": "高级设置",
+  "cache.advanced.show": "展开选项",
+  "cache.advanced.hide": "收起选项",
   "cache.setup.tdata_label": "tdata 目录",
   "cache.setup.passcode_label": "锁定密码",
   "cache.setup.hint": "没设过就留空　·　原 tdata 只读，不会被改动",

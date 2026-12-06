@@ -355,7 +355,8 @@ def test_sidebar_sections_match(two_apps):
     """两模式都用单页分组侧栏，且分组顺序一致。"""
     cache_app, online_app = two_apps
     expected = {
-        cache_app: ("cache.section.source", "cache.section.view"),
+        cache_app: ("cache.section.source", "cache.section.view",
+                    "cache.section.advanced"),
         online_app: ("online.section.account", "online.section.load",
                      "online.section.save"),
     }
@@ -385,6 +386,33 @@ def test_report_is_shown_in_log_drawer(two_apps, tmp_path):
 
 
 @pytest.mark.gui
+def test_sidebar_widgets_fit_content_width(two_apps):
+    """侧栏控件不得横向溢出：输入框/下拉/提示都要落在内容区内。"""
+    cache_app, online_app = two_apps
+    for app in (cache_app, online_app):
+        app.root.minsize(1, 1)
+        app.root.geometry("1000x700")    # 接近最小窗口，检查响应式宽度
+        app._toggle_more()               # 展开高级项，连同隐藏内容一起检查
+        app.root.update()
+
+    for app in (cache_app, online_app):
+        canvas = app.shell.panel_canvas
+        left = canvas.winfo_rootx()
+        limit = left + canvas.winfo_width()
+
+        def walk(widget, *, limit=limit, app=app):
+            for child in widget.winfo_children():
+                if child.winfo_manager() and child.winfo_ismapped():
+                    right = child.winfo_rootx() + child.winfo_width()
+                    assert right <= limit + 2, (
+                        f"{app.__class__.__name__} 侧栏控件溢出：{child} "
+                        f"right={right} limit={limit}")
+                walk(child)
+
+        walk(app.shell.panel_inner)
+
+
+@pytest.mark.gui
 def test_empty_state_matches(two_apps):
     """空状态：两模式都是带图标/说明/主按钮的组件，并有真实动作。"""
     cache_app, online_app = two_apps
@@ -405,16 +433,24 @@ def test_empty_state_matches(two_apps):
 
 @pytest.mark.gui
 def test_more_settings_collapsed_by_default(two_apps):
-    """高级项默认收起：点击「更多设置」后才展开。"""
+    """高级项默认收起：点击「展开选项 / 更多设置」后才展开。"""
     cache_app, online_app = two_apps
-    for app in (cache_app, online_app):
-        assert app.more_frame.winfo_manager() == "", "更多设置默认应收起"
-        assert app.b_more_settings.cget("text") == i18n.t("common.more_settings")
+    expected = {
+        cache_app: "cache.advanced.show",
+        online_app: "common.more_settings",
+    }
+    expanded = {
+        cache_app: "cache.advanced.hide",
+        online_app: "common.less_settings",
+    }
+    for app, key in expected.items():
+        assert app.more_frame.winfo_manager() == "", "高级项默认应收起"
+        assert app.b_more_settings.cget("text") == i18n.t(key)
         app.b_more_settings.invoke()
     cache_app.root.update()
     for app in (cache_app, online_app):
         assert app.more_frame.winfo_manager() == "pack", "点击后应展开"
-        assert app.b_more_settings.cget("text") == i18n.t("common.less_settings")
+        assert app.b_more_settings.cget("text") == i18n.t(expanded[app])
 
 
 @pytest.mark.gui

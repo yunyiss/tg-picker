@@ -103,7 +103,7 @@ bulk-export with another tool first.
    Telegram **passcode**, enter it (the new 7.3.1 passcode format is supported; wrong passcode
    and unsupported formats are reported separately)
 3. The first screen keeps only the main flow: **tdata / passcode / Start scan**.
-   Click **More settings** to expand the advanced options:
+   Click **Show options** to expand the advanced options:
    - **Output types** — all 9 formats are checked by default (mp4 / webm / avi / mkv / mov /
      jpg / png / gif / webp). The **Select all** box toggles them all at once and turns to
      the **partial** state when only some are checked; unchecked formats are **never

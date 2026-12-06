@@ -54,12 +54,13 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
+from tgp.ui.dpi import scale
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin, filter_error_text
 from tgp.ui.log_drawer import LogDrawer
 from tgp.ui.report_window import ReportWindow, report_log_lines
-from tgp.ui.shell import apply_default_geometry, build_shell
+from tgp.ui.shell import SIDEBAR_CONTENT_W, apply_default_geometry, build_shell
 from tgp.ui.style import (  # noqa: F401 - 一致性测试直接读取
     ACCENT,
     ACCENT_HOVER,
@@ -259,8 +260,9 @@ class CacheApp(LangMixin, GridNavMixin):
         self.shell = build_shell(
             self, title_key="app.short_title", badge_key="app.cache_badge")
         self.shell.build_sections(self, [
-            ("cache.section.source", self._build_setup),
-            ("cache.section.view", self._build_toolbar),
+            ("cache.section.source", self._build_source),
+            ("cache.section.view", self._build_view),
+            ("cache.section.advanced", self._build_advanced),
         ])
         self._build_commandbar(self.shell.commandbar)
         self._build_bottombar(self.shell.actionbar)
@@ -346,55 +348,87 @@ class CacheApp(LangMixin, GridNavMixin):
         self.update_count()                # 计数 + 主按钮 + 视图概览
 
     # ---------- 数据源设置（侧边栏）----------
-    def _build_setup(self, parent) -> None:
-        """数据源与扫描设置：全部收进左侧栏，纵向排布，网格不再被表单挤压。"""
+    def _build_source(self, parent) -> None:
+        """数据源与扫描：最高频的主流程，放在侧栏最上方。"""
         wrap = ttk.Frame(parent, style="Panel.TFrame")
         wrap.pack(fill="x")
-        # 数据源：标签在输入框上方（侧栏较窄，横排会把输入框压没）
         self._T(ttk.Label(wrap, style="Sub.TLabel"),
-                "cache.setup.tdata_label").pack(anchor="w")
-        r = ttk.Frame(wrap, style="Panel.TFrame")
-        r.pack(fill="x", pady=(4, 12))
+                "cache.setup.tdata_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        row = ttk.Frame(wrap, style="Panel.TFrame")
+        row.pack(fill="x", pady=(0, scale(self.root, 14)))
         # 先给右侧按钮预留空间，再让输入框吃掉剩余宽度；反过来会把按钮挤没
-        self._T(PillButton(r, variant="secondary", font_size=9,
+        self._T(PillButton(row, variant="secondary", font_size=9,
                            padx=12, pady=5, command=self.on_browse),
-                "common.browse").pack(side="right", padx=(6, 0))
-        self.e_tdata = ttk.Entry(r)
+                "common.browse").pack(side="right", padx=(scale(self.root, 8), 0))
+        self.e_tdata = ttk.Entry(row)
         self.e_tdata.pack(side="left", fill="x", expand=True)
 
         self._T(ttk.Label(wrap, style="Sub.TLabel"),
-                "cache.setup.passcode_label").pack(anchor="w")
+                "cache.setup.passcode_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         self.e_pass = ttk.Entry(wrap, show="*")
-        self.e_pass.pack(fill="x", pady=(4, 6))
-        self._T(ttk.Label(wrap, style="Hint.TLabel", wraplength=250,
+        self.e_pass.pack(fill="x", pady=(0, scale(self.root, 6)))
+        self._T(ttk.Label(wrap, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"), "cache.setup.hint").pack(
-            anchor="w", pady=(0, 12))
+            anchor="w", pady=(0, scale(self.root, 16)))
 
         self.b_scan = self._T(
             PillButton(wrap, variant="primary", command=self.on_load),
             "cache.setup.scan_btn")
-        self.b_scan.pack(fill="x", pady=(0, 6))
+        self.b_scan.pack(fill="x", pady=(0, scale(self.root, 8)))
         self.b_reload = self._T(
             PillButton(wrap, variant="secondary", font_size=9, padx=12, pady=5,
                        command=self.on_reload), "cache.setup.rescan_btn")
         self.b_reload.pack(fill="x")
 
-        # 「更多设置」默认收起：格式、性能档位、清理缓存都不再长期占据首屏
+    def _build_view(self, parent) -> None:
+        """筛选与排序：扫描后高频使用，放在高级设置之前。"""
+        wrap = ttk.Frame(parent, style="Panel.TFrame")
+        wrap.pack(fill="x")
+        self._T(ttk.Label(wrap, style="Sub.TLabel"),
+                "cache.toolbar.export_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        self.v_kind = tk.StringVar(value="all")
+        self.cb_kind = ttk.Combobox(wrap, state="readonly",
+                                    values=[t(f"kind.{k}") for k in KIND_VALUES])
+        self.cb_kind.set(t("kind.all"))
+        self.cb_kind.pack(fill="x", pady=(0, scale(self.root, 14)))
+        self.cb_kind.bind("<<ComboboxSelected>>", lambda e: self.on_kind_change())
+
+        self._T(ttk.Label(wrap, style="Sub.TLabel"),
+                "cache.toolbar.sort_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        self.v_sort = tk.StringVar(value="date_desc")
+        self.cb_sort = ttk.Combobox(
+            wrap, state="readonly",
+            values=[t(f"sort.{k}") for k in SORT_KEYS],
+        )
+        self.cb_sort.set(t("sort.date_desc"))
+        self.cb_sort.pack(fill="x")
+        self.cb_sort.bind("<<ComboboxSelected>>", lambda e: self.on_sort_change())
+
+    def _build_advanced(self, parent) -> None:
+        """高级设置：低频项默认收起，避免挤占首屏。"""
+        wrap = ttk.Frame(parent, style="Panel.TFrame")
+        wrap.pack(fill="x")
         self._more_open = False
         self.b_more_settings = PillButton(
-            wrap, variant="ghost", font_size=9, padx=10, pady=5,
+            wrap, variant="ghost", font_size=9, padx=0, pady=4,
             command=self._toggle_more)
-        self.b_more_settings.pack(anchor="w", pady=(10, 0))
+        self.b_more_settings.pack(anchor="w")
         self.more_frame = ttk.Frame(wrap, style="Panel.TFrame")
         self._build_more_settings(self.more_frame)
         self._sync_more_button()
 
     def _build_more_settings(self, parent) -> None:
-        """高级项：扫描格式、性能档位、清理缓存。"""
+        """高级项：扫描格式、性能档位、保存命名/去重与维护。"""
         self._T(ttk.Label(parent, style="Sub.TLabel"),
-                "cache.setup.formats_label").pack(anchor="w", pady=(6, 0))
+                "cache.setup.formats_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         fmt = ttk.Frame(parent, style="Panel.TFrame")
-        fmt.pack(fill="x", pady=(4, 6))
+        fmt.pack(fill="x", pady=(0, scale(self.root, 16)))
         # 「全选」框：三态显示（全选 "1" / 半选 "" / 全不选 "0"），随各格式勾选实时同步。
         # ttk::checkbutton 在 Tk 8.6 不支持三态，故这一个用经典 tk.Checkbutton。
         self.v_all = tk.StringVar(value="1")
@@ -406,24 +440,26 @@ class CacheApp(LangMixin, GridNavMixin):
                            font=(FONT, 9), highlightthickness=0, bd=0,
                            relief="flat"),
             "common.select_all")
-        self.cb_all.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        self.cb_all.grid(row=0, column=0, columnspan=3, sticky="w",
+                         pady=(0, scale(self.root, 4)))
         self.v_formats: dict[str, tk.BooleanVar] = {}
         for i, ext in enumerate(FORMATS):
             var = tk.BooleanVar(value=True)
             ttk.Checkbutton(fmt, text=ext.lstrip("."), variable=var,
                             style="TCheckbutton").grid(
-                row=1 + i // 3, column=i % 3, sticky="w", padx=(0, 12), pady=1)
+                row=1 + i // 3, column=i % 3, sticky="w",
+                padx=(0, scale(self.root, 10)), pady=scale(self.root, 1))
             self.v_formats[ext] = var
             var.trace_add("write", self._sync_all_state)   # 单个变更 → 同步全选框
 
-        # 性能档位：控制后台缩略图工作线程数
         self._T(ttk.Label(parent, style="Sub.TLabel"),
-                "cache.toolbar.gear_label").pack(anchor="w")
+                "cache.toolbar.gear_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         self.v_gear = tk.StringVar(value="balanced")
         self.cb_gear = ttk.Combobox(parent, state="readonly",
                                     values=self._gear_labels())
         self.cb_gear.set(self._gear_label("balanced"))
-        self.cb_gear.pack(fill="x", pady=(4, 6))
+        self.cb_gear.pack(fill="x", pady=(0, scale(self.root, 16)))
         self.cb_gear.bind("<<ComboboxSelected>>", lambda e: self.on_gear_change())
 
         self.v_bydate = tk.BooleanVar(value=False)
@@ -431,23 +467,28 @@ class CacheApp(LangMixin, GridNavMixin):
             ttk.Checkbutton(parent, variable=self.v_bydate,
                             style="TCheckbutton"),
             "cache.bottom.bydate")
-        self.cb_bydate.pack(anchor="w", pady=(0, 6))
+        self.cb_bydate.pack(anchor="w", pady=(0, scale(self.root, 14)))
 
         self._T(ttk.Label(parent, style="Sub.TLabel"),
-                "cache.naming.label").pack(anchor="w")
+                "cache.naming.label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         self.e_name_tpl = ttk.Entry(parent)
-        self.e_name_tpl.pack(fill="x", pady=(4, 2))
-        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=250,
+        self.e_name_tpl.pack(fill="x", pady=(0, scale(self.root, 4)))
+        self._T(ttk.Label(parent, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"),
-                "cache.naming.hint").pack(anchor="w", pady=(0, 6))
+                "cache.naming.hint").pack(
+            anchor="w", pady=(0, scale(self.root, 14)))
 
         self.v_dedupe = tk.BooleanVar(value=True)
         self.cb_dedupe = self._T(
             ttk.Checkbutton(parent, variable=self.v_dedupe,
                             style="TCheckbutton"),
             "dedupe.label")
-        self.cb_dedupe.pack(anchor="w", pady=(0, 6))
+        self.cb_dedupe.pack(anchor="w", pady=(0, scale(self.root, 16)))
 
+        ttk.Frame(parent, style="Sep.TFrame", height=1).pack(
+            fill="x", pady=(0, scale(self.root, 12)))
         self.b_clean = self._T(
             PillButton(parent, variant="secondary", font_size=9, padx=12, pady=5,
                        command=self.on_clean_cache), "cache.setup.clean_btn")
@@ -456,47 +497,14 @@ class CacheApp(LangMixin, GridNavMixin):
     def _toggle_more(self) -> None:
         self._more_open = not self._more_open
         if self._more_open:
-            self.more_frame.pack(fill="x", pady=(8, 0))
+            self.more_frame.pack(fill="x", pady=(scale(self.root, 10), 0))
         else:
             self.more_frame.pack_forget()
         self._sync_more_button()
 
     def _sync_more_button(self) -> None:
-        key = "common.less_settings" if self._more_open else "common.more_settings"
+        key = "cache.advanced.hide" if self._more_open else "cache.advanced.show"
         self.b_more_settings.configure(text=t(key))
-
-    # ---------- 筛选栏（侧边栏）----------
-    def _build_toolbar(self, parent) -> None:
-        wrap = ttk.Frame(parent, style="Panel.TFrame")
-        wrap.pack(fill="x")
-        grid = ttk.Frame(wrap, style="Panel.TFrame")
-        grid.pack(fill="x")
-        grid.columnconfigure(1, weight=1)
-
-        # 导出内容：下拉（内部键 all/image/video，文案随语言变化）。
-        # 决定**预览显示与导出**的范围（扫描范围由上面的「输出类型」复选决定）。
-        self._T(ttk.Label(grid, style="Sub.TLabel"),
-                "cache.toolbar.export_label").grid(
-            row=0, column=0, sticky="w", pady=3)
-        self.v_kind = tk.StringVar(value="all")
-        self.cb_kind = ttk.Combobox(grid, state="readonly",
-                                    values=[t(f"kind.{k}") for k in KIND_VALUES])
-        self.cb_kind.set(t("kind.all"))
-        self.cb_kind.grid(row=0, column=1, sticky="we", padx=(8, 0), pady=3)
-        self.cb_kind.bind("<<ComboboxSelected>>", lambda e: self.on_kind_change())
-
-        # 排序用**内部键**驱动逻辑，下拉里显示的是随语言变化的文案
-        self._T(ttk.Label(grid, style="Sub.TLabel"),
-                "cache.toolbar.sort_label").grid(
-            row=1, column=0, sticky="w", pady=3)
-        self.v_sort = tk.StringVar(value="date_desc")
-        self.cb_sort = ttk.Combobox(
-            grid, state="readonly",
-            values=[t(f"sort.{k}") for k in SORT_KEYS],
-        )
-        self.cb_sort.set(t("sort.date_desc"))
-        self.cb_sort.grid(row=1, column=1, sticky="we", padx=(8, 0), pady=3)
-        self.cb_sort.bind("<<ComboboxSelected>>", lambda e: self.on_sort_change())
 
     # ---------- 命令栏（搜索 + 视图概览）----------
     def _build_commandbar(self, parent) -> None:

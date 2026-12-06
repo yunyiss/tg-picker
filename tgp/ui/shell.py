@@ -37,7 +37,8 @@ from tgp.ui.style import PANEL
 from tgp.ui.widgets import PillButton
 
 RAIL_W = 56              # 收起后的窄条宽度（设计像素）
-SIDEBAR_W = 288          # 展开面板宽度（设计像素）
+SIDEBAR_W = 308          # 展开面板宽度（设计像素）
+SIDEBAR_CONTENT_W = 258  # 去掉左右内边距与滚动条后的内容宽度（设计像素）
 WHEEL_UNITS = 3          # 侧栏滚轮一次滚动多少行
 
 
@@ -74,12 +75,13 @@ class AppShell:
     # ---------- 分组 ----------
     def build_sections(self, app, specs: list[tuple[str, object]]) -> None:
         """在滚动面板里按顺序创建分组；``specs`` 为 ``(标题键, 构建函数)``。"""
+        gap = scale(self.panel_inner, 18)
         for i, (key, builder) in enumerate(specs):
             if i:
                 ttk.Frame(self.panel_inner, style="Panel.TFrame",
-                          height=14).pack(fill="x")
+                          height=gap).pack(fill="x")
             label = app._T(ttk.Label(self.panel_inner, style="Section.TLabel"), key)
-            label.pack(anchor="w", pady=(0, 8))
+            label.pack(anchor="w", pady=(0, scale(self.panel_inner, 8)))
             frame = ttk.Frame(self.panel_inner, style="Panel.TFrame")
             frame.pack(fill="x")
             builder(frame)          # 构建函数自己往 frame 里 pack 内容
@@ -196,7 +198,10 @@ def build_shell(app, *, title_key: str, badge_key: str | None = None) -> AppShel
     rail.pack_propagate(False)
     rail_sep = ttk.Frame(sidebar, style="Sep.TFrame", width=1)
 
-    panel = ttk.Frame(sidebar, style="Panel.TFrame", padding=(18, 14, 8, 16))
+    panel = ttk.Frame(
+        sidebar, style="Panel.TFrame",
+        padding=(scale(root, 20), scale(root, 18),
+                 scale(root, 10), scale(root, 18)))
     panel.pack(side="left", fill="both", expand=True)
     panel_header = ttk.Frame(panel, style="Panel.TFrame")
     panel_header.pack(fill="x", pady=(0, 4))

@@ -454,11 +454,10 @@ def test_online_load_requires_chat(tk_root, monkeypatch):
 
 @pytest.mark.gui
 def test_online_proxy_row_is_compact(tk_root):
-    """代理行只留紧凑的代理框 + 小字提示（登录按钮已归到凭据行）。"""
+    """代理属于低频项：收在「更多设置」里，提示文字与输入框同组。"""
     app = tp.App(tk_root)
     assert app.e_proxy.winfo_exists()
-    assert int(app.e_proxy.cget("width")) <= 30, "代理输入框不应过宽"
-    assert app.e_proxy.master is not app.b_login.master, "登录按钮应归到凭据行"
+    assert app.e_proxy.master is app.more_frame
     texts = []
 
     def _walk(w):
@@ -513,22 +512,16 @@ def test_log_drawer_can_be_dragged_taller_and_collapsed(tk_root):
 
 
 def test_online_login_button_on_credentials_row(tk_root):
-    """登录按钮与登录状态应与手机号（凭据行）同一行。"""
+    """登录按钮与登录状态同组，位于凭据输入框下方。"""
     app = tp.App(tk_root)
-    row1 = app.e_api_id.master
-    assert app.e_phone.master is row1
-    assert app.b_login.master is row1, "登录按钮应与手机号同一行"
-    assert app.l_login.master is row1, "登录状态应与按钮同一行"
+    assert app.b_login.master is app.l_login.master, "按钮与状态应同组"
+    assert app.b_login.master is not app.e_api_id.master, "登录按钮应在凭据输入框下方"
     app._on_close()
 
 
 @pytest.mark.gui
 def test_online_credentials_fields_align_vertically(tk_root):
-    """回归：登录表单改为侧栏纵向排布后，三个输入框必须同列对齐、宽度一致。
-
-    旧实现把凭据横排在一行里，代理行的长提示会把 `api_hash` 所在列撑宽，
-    `api_id` 与 `api_hash` 之间空出一大块；纵向排布后各字段左缘与宽度都应一致。
-    """
+    """登录表单统一纵向排布：三个输入框同列对齐、宽度一致。"""
     app = tp.App(tk_root)
     tk_root.update()                     # 需要真实几何
     row1 = app.e_api_id.master

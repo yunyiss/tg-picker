@@ -68,6 +68,9 @@
 
   "cache.section.source": "Data source",
   "cache.section.view": "Filter & sort",
+  "cache.section.advanced": "Advanced",
+  "cache.advanced.show": "Show options",
+  "cache.advanced.hide": "Hide options",
   "cache.setup.tdata_label": "tdata folder",
   "cache.setup.passcode_label": "Passcode",
   "cache.setup.hint": "Leave empty if unset · source tdata is read-only",

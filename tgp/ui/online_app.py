@@ -49,12 +49,13 @@ from tgp.i18n import t
 from tgp.ui import firstrun
 from tgp.ui import style as ui_style
 from tgp.ui.card_renderer import CardRenderer, info_parts
+from tgp.ui.dpi import scale
 from tgp.ui.grid_focus import GridFocus, GridNavMixin
 from tgp.ui.image_cache import ImageCache
 from tgp.ui.lang import LangMixin, filter_error_text
 from tgp.ui.log_drawer import LogDrawer
 from tgp.ui.report_window import ReportWindow, report_log_lines
-from tgp.ui.shell import apply_default_geometry, build_shell
+from tgp.ui.shell import SIDEBAR_CONTENT_W, apply_default_geometry, build_shell
 from tgp.ui.style import (
     ACCENT,
     ACCENT_HOVER,
@@ -245,56 +246,51 @@ class App(LangMixin, GridNavMixin):
         self.l_prompt.configure(text=t(key, **kw))
 
     def _build_login(self, parent) -> None:
-        """登录 / 代理表单：收进左侧栏，字段纵向排列（标签在上、输入框占满一行）。
-
-        凭据与登录按钮同在一个子栅格（``e_api_id.master is b_login.master``），
-        代理单独一行——代理提示文案较长，若与凭据共列会把输入框挤窄。
-        """
+        """账号分组：凭据、登录、代理（低频项收起）。"""
         f = ttk.Frame(parent, style="Panel.TFrame")
         f.pack(fill="x")
         self._login_frame = f            # 验证码行要插在它下面
-        self._T(ttk.Label(f, style="Hint.TLabel", wraplength=250,
+        self._T(ttk.Label(f, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"), "online.login.hint").pack(
-            anchor="w", pady=(0, 10))
+            anchor="w", pady=(0, scale(self.root, 16)))
 
-        # 凭据区：标签在左、输入框在右并占满剩余宽度
+        # 凭据区：统一「标签在上、输入框占满一行」
         creds = ttk.Frame(f, style="Panel.TFrame")
         creds.pack(fill="x")
-        creds.columnconfigure(1, weight=1)
-        self._T(ttk.Label(creds, style="Sub.TLabel"),
-                "online.login.api_id").grid(row=0, column=0, sticky="w", pady=3)
-        self.e_api_id = ttk.Entry(creds)
-        self.e_api_id.grid(row=0, column=1, sticky="we", padx=(8, 0), pady=3)
-        self._T(ttk.Label(creds, style="Sub.TLabel"),
-                "online.login.api_hash").grid(row=1, column=0, sticky="w", pady=3)
-        self.e_api_hash = ttk.Entry(creds)
-        self.e_api_hash.grid(row=1, column=1, sticky="we", padx=(8, 0), pady=3)
-        self._T(ttk.Label(creds, style="Sub.TLabel"),
-                "online.login.phone").grid(row=2, column=0, sticky="w", pady=3)
-        self.e_phone = ttk.Entry(creds)
-        self.e_phone.grid(row=2, column=1, sticky="we", padx=(8, 0), pady=3)
+        for key, attr in (("online.login.api_id", "e_api_id"),
+                          ("online.login.api_hash", "e_api_hash"),
+                          ("online.login.phone", "e_phone")):
+            self._T(ttk.Label(creds, style="Sub.TLabel"), key).pack(
+                anchor="w", pady=(0, scale(self.root, 6)))
+            entry = ttk.Entry(creds)
+            entry.pack(fill="x", pady=(0, scale(self.root, 14)))
+            setattr(self, attr, entry)
 
-        # 登录按钮与登录状态：同一行（与手机号同属凭据栅格）
+        actions = ttk.Frame(f, style="Panel.TFrame")
+        actions.pack(fill="x")
         self.b_login = self._T(
-            PillButton(creds, variant="secondary", font_size=9,
-                       command=self.on_login),
+            PillButton(actions, variant="primary", command=self.on_login),
             "online.login.btn")
-        self.b_login.grid(row=3, column=0, sticky="w", pady=(8, 0))
-        self.l_login = ttk.Label(creds, text=self._login_text(), style="Status.TLabel")
-        self.l_login.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=(8, 0))
+        self.b_login.pack(fill="x", pady=(0, scale(self.root, 8)))
+        self.l_login = ttk.Label(actions, text=self._login_text(),
+                                 style="Status.TLabel")
+        self.l_login.pack(anchor="w")
 
-        # 代理属于高级项，收进「更多设置」，不占登录首屏
+        # 代理属于低频项，收进「更多设置」
         self._more_open = False
         self.b_more_settings = PillButton(
-            f, variant="ghost", font_size=9, padx=10, pady=5,
+            f, variant="ghost", font_size=9, padx=0, pady=4,
             command=self._toggle_more)
-        self.b_more_settings.pack(anchor="w", pady=(12, 0))
+        self.b_more_settings.pack(anchor="w", pady=(scale(self.root, 12), 0))
         self.more_frame = ttk.Frame(f, style="Panel.TFrame")
         self._T(ttk.Label(self.more_frame, style="Sub.TLabel"),
-                "online.login.proxy").pack(anchor="w")
-        self.e_proxy = ttk.Entry(self.more_frame, width=26)
-        self.e_proxy.pack(fill="x", pady=(4, 4))
-        self._T(ttk.Label(self.more_frame, style="Hint.TLabel", wraplength=250,
+                "online.login.proxy").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        self.e_proxy = ttk.Entry(self.more_frame)
+        self.e_proxy.pack(fill="x", pady=(0, scale(self.root, 4)))
+        self._T(ttk.Label(self.more_frame, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"),
                 "online.login.proxy_hint").pack(anchor="w")
         self._sync_more_button()
@@ -302,22 +298,24 @@ class App(LangMixin, GridNavMixin):
         # 验证码/密码输入行（默认隐藏，收到后台请求时显示）
         self.pf = ttk.Frame(parent, style="Panel.TFrame")
         self._T(ttk.Label(self.pf, style="Sub.TLabel"),
-                "online.login.code_label").grid(row=0, column=0, sticky="w")
-        self.e_prompt = ttk.Entry(self.pf, width=24, show="")
-        self.e_prompt.grid(row=0, column=1, sticky="we", padx=(4, 8))
-        self._T(PillButton(self.pf, variant="secondary", font_size=9,
+                "online.login.code_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        prow = ttk.Frame(self.pf, style="Panel.TFrame")
+        prow.pack(fill="x")
+        self._T(PillButton(prow, variant="secondary", font_size=9,
                            padx=12, pady=5, command=self.on_prompt_submit),
-                "common.submit").grid(row=0, column=2)
+                "common.submit").pack(side="right", padx=(scale(self.root, 8), 0))
+        self.e_prompt = ttk.Entry(prow)
+        self.e_prompt.pack(side="left", fill="x", expand=True)
         self.l_prompt = ttk.Label(self.pf, text="", style="Status.TLabel")
-        self.l_prompt.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.pf.columnconfigure(1, weight=1)
+        self.l_prompt.pack(anchor="w", pady=(scale(self.root, 6), 0))
         self.e_prompt.bind("<Return>", lambda e: self.on_prompt_submit())
         self.prompt_kind = None
 
     def _toggle_more(self) -> None:
         self._more_open = not self._more_open
         if self._more_open:
-            self.more_frame.pack(fill="x", pady=(8, 0))
+            self.more_frame.pack(fill="x", pady=(scale(self.root, 10), 0))
         else:
             self.more_frame.pack_forget()
         self._sync_more_button()
@@ -331,56 +329,62 @@ class App(LangMixin, GridNavMixin):
         f = ttk.Frame(parent, style="Panel.TFrame")
         f.pack(fill="x")
         self._T(ttk.Label(f, style="Sub.TLabel"),
-                "cache.naming.label").pack(anchor="w")
-        self.e_name_tpl = ttk.Entry(f, width=26)
-        self.e_name_tpl.pack(fill="x", pady=(4, 2))
-        self._T(ttk.Label(f, style="Hint.TLabel", wraplength=250,
+                "cache.naming.label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        self.e_name_tpl = ttk.Entry(f)
+        self.e_name_tpl.pack(fill="x", pady=(0, scale(self.root, 4)))
+        self._T(ttk.Label(f, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"),
-                "cache.naming.hint").pack(anchor="w")
+                "cache.naming.hint").pack(
+            anchor="w", pady=(0, scale(self.root, 14)))
         self.v_dedupe = tk.BooleanVar(value=True)
         self.cb_dedupe = self._T(
             ttk.Checkbutton(f, variable=self.v_dedupe, style="TCheckbutton"),
             "dedupe.label")
-        self.cb_dedupe.pack(anchor="w", pady=(8, 0))
+        self.cb_dedupe.pack(anchor="w")
 
     def _build_chat(self, parent) -> None:
-        """群 / 频道与加载选项：同样纵向排布在侧栏。"""
+        """加载分组：群 / 频道、数量、类型与加载按钮。"""
         f = ttk.Frame(parent, style="Panel.TFrame")
         f.pack(fill="x")
         self._T(ttk.Label(f, style="Sub.TLabel"),
-                "online.chat.chat_label").pack(anchor="w")
+                "online.chat.chat_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         self.e_chat = ttk.Entry(f)
-        self.e_chat.pack(fill="x", pady=(4, 2))
-        self._T(ttk.Label(f, style="Hint.TLabel", wraplength=250,
-                          justify="left"), "online.chat.chat_hint").pack(anchor="w")
-
-        row = ttk.Frame(f, style="Panel.TFrame")
-        row.pack(fill="x", pady=(8, 0))
-        self._T(ttk.Label(row, style="Sub.TLabel"),
-                "online.chat.count_label").pack(side="left")
-        self.cb_count = ttk.Combobox(row, width=6, state="readonly",
-                                     values=("30", "60", "100", "200", "500"))
-        self.cb_count.set("60")
-        self.cb_count.pack(side="left", padx=(8, 0))
+        self.e_chat.pack(fill="x", pady=(0, scale(self.root, 4)))
+        self._T(ttk.Label(f, style="Hint.TLabel",
+                          wraplength=scale(self.root, SIDEBAR_CONTENT_W),
+                          justify="left"), "online.chat.chat_hint").pack(
+            anchor="w", pady=(0, scale(self.root, 16)))
 
         self._T(ttk.Label(f, style="Sub.TLabel"),
-                "online.chat.kind_label").pack(anchor="w", pady=(10, 2))
+                "online.chat.count_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
+        self.cb_count = ttk.Combobox(f, state="readonly",
+                                     values=("30", "60", "100", "200", "500"))
+        self.cb_count.set("60")
+        self.cb_count.pack(fill="x", pady=(0, scale(self.root, 16)))
+
+        self._T(ttk.Label(f, style="Sub.TLabel"),
+                "online.chat.kind_label").pack(
+            anchor="w", pady=(0, scale(self.root, 6)))
         kinds = ttk.Frame(f, style="Panel.TFrame")
-        kinds.pack(fill="x")
+        kinds.pack(fill="x", pady=(0, scale(self.root, 16)))
         self.v_photo = tk.BooleanVar(value=True)
         self.v_video = tk.BooleanVar(value=False)
         self.v_file = tk.BooleanVar(value=False)
         self._T(ttk.Checkbutton(kinds, variable=self.v_photo),
-                "kind.image").pack(side="left", padx=(0, 10))
+                "kind.image").pack(side="left", padx=(0, scale(self.root, 10)))
         self._T(ttk.Checkbutton(kinds, variable=self.v_video),
-                "kind.video").pack(side="left", padx=(0, 10))
+                "kind.video").pack(side="left", padx=(0, scale(self.root, 10)))
         self._T(ttk.Checkbutton(kinds, variable=self.v_file),
                 "kind.file").pack(side="left")
 
         self.b_load = self._T(
             PillButton(f, variant="primary", command=self.on_load),
             "online.chat.load_btn")
-        self.b_load.pack(fill="x", pady=(12, 6))
+        self.b_load.pack(fill="x", pady=(0, scale(self.root, 8)))
         self.b_more = self._T(
             PillButton(f, variant="secondary", font_size=9, padx=12, pady=5,
                        state="disabled", command=self.on_load_more),
@@ -1276,7 +1280,8 @@ class App(LangMixin, GridNavMixin):
         self.shell.scroll_to("online.section.account")   # 验证码/密码在「账号」分组
         self.l_prompt.configure(text=t(key, **kw))
         self.e_prompt.configure(show="*" if pkind == "password" else "")
-        self.pf.pack(fill="x", after=self._login_frame)
+        self.pf.pack(fill="x", after=self._login_frame,
+                     pady=(scale(self.root, 12), 0))
         self.e_prompt.focus_set()
 
     def _msg_logged_in(self, msg: tuple) -> None:
