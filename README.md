@@ -55,7 +55,8 @@ python -m venv .venv
 > **Linux / macOS 源码运行**：用 `python3 -m venv .venv` 创建环境，
 > `source .venv/bin/activate` 激活后安装依赖，再执行 `python launcher.py`。
 > Linux 需要系统提供 Tk（Debian/Ubuntu：`sudo apt install python3-tk`）。
-> 发行包解压后直接运行可执行文件 `tg-picker`（Windows 为 `tg-picker.exe`）。
+> 发行包：Windows 下载 `tg-picker-<版本>-win64.zip`，Linux 下载
+> `tg-picker-<版本>-linux-x64.zip`，解压后直接运行 `tg-picker.exe` / `tg-picker`。
 
 | 我想…… | 选择模式 | 说明 |
 |---|---|---|

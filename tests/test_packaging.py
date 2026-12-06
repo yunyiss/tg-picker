@@ -59,3 +59,13 @@ def test_build_collects_pillow_tk_bridge():
     """
     script = (ROOT / "packaging" / "build_app.py").read_text(encoding="utf-8")
     assert '"PIL._tkinter_finder"' in script, "build_app.py 必须显式收集 PIL._tkinter_finder"
+
+
+def test_release_workflow_is_versioned_and_checksummed():
+    """发布流程：产物名带版本与平台，附 SHA-256，创建 draft Release。"""
+    wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "tg-picker-${VER}-${{ matrix.slug }}" in wf, "zip 名应带版本与平台"
+    assert "SHA256SUMS.txt" in wf, "应生成校验文件"
+    assert "softprops/action-gh-release@v2" in wf
+    assert "draft: true" in wf, "Release 应先以 draft 创建，人工确认后发布"
+    assert 'test "v$VER" = "$GITHUB_REF_NAME"' in wf, "gate 应校验 tag 与版本号一致"

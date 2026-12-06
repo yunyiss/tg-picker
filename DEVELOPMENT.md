@@ -261,8 +261,14 @@ python packaging/build_app.py ffmpeg-bin/ffmpeg.exe --dist dist
 - Windows 上第 1 步建议在 **Git Bash + MinGW-w64**（`gcc`/`nasm`/`mingw32-make`）下执行。
   注意：Git Bash 里的 `find` 会被 Windows 自带的 `find.exe` 抢占、报 `FIND: Parameter format not correct`；
   先 `export PATH="/usr/bin:/bin:$PATH"` 再跑即可（CI 用 msys2 shell，不受此影响）。
-- 打 tag（`v*`）会触发 `.github/workflows/release.yml`：当前为 `ubuntu` / `windows`
-  两个平台各构建一次，打成 zip 并附到 GitHub Release（macOS 待实机验证后再加回 matrix）。
+- 打 tag（`v*`）会触发 `.github/workflows/release.yml`：
+  - `gate` 先跑 ruff / mypy / pytest，并校验 tag 与 `pyproject.toml` 版本号一致
+  - `ubuntu-22.04` / `windows-latest` 各构建一次，产物命名为
+    `tg-picker-<版本>-linux-x64.zip` / `tg-picker-<版本>-win64.zip`
+  - `publish` 汇总产物并生成 `SHA256SUMS.txt`，创建一个 **draft** Release；
+    人工检查发布说明与附件后再在 GitHub 上发布
+  - 手动 `workflow_dispatch` 只构建并上传 workflow artifact，不创建 Release
+  - macOS 待实机验证后再加回 matrix
 - **二进制不进仓库**：仓库只存构建脚本与那份 `configure` 配方（`packaging/build_ffmpeg.sh`）；
   `dist/`、`build/` 均已加入 `.gitignore`。
 

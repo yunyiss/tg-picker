@@ -1,13 +1,18 @@
 name: Release build
 
-# 打包"独立可执行包"：各平台各自构建一次（PyInstaller 不能交叉编译），
+# 打包「独立可执行包」：各平台各自构建一次（PyInstaller 不能交叉编译），
 # 内置随包分发的裁剪版 ffmpeg（见 packaging/build_ffmpeg.sh）。
-# 触发：打 tag（v*）或手动 workflow_dispatch；产物挂到 GitHub Release。
+# 触发：打 tag（v*）或手动 workflow_dispatch。
+#
+# 发布流程：
+#   1. tag 推送后先跑 gate（ruff / mypy / pytest），并校验 tag 与版本号一致；
+#   2. 两个平台各自打包，产物名带版本与平台：tg-picker-<版本>-<平台>.zip；
+#   3. publish 汇总产物、生成 SHA256SUMS.txt，创建 **draft** Release；
+#   4. 人工检查发布说明与附件后，在 GitHub 上点发布。
+#
+# 手动 workflow_dispatch 只构建并上传 workflow artifact，不创建 Release。
 #
 # 说明：仓库只存**构建脚本与配方**，二进制不进 git（控仓库体积）。
-#
-# 平台：当前只出 **Windows / Linux**；macOS 待实机验证后再加回 matrix——
-# 与 mac 相关的处理（`--noconsole` 产出 `.app`、zip 步骤按两种名字兼容）都保留着。
 
 on:
   workflow_dispatch:
@@ -47,6 +52,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
+      - name: 校验 tag 与版本号一致
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VER=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          echo "pyproject 版本：$VER，tag：$GITHUB_REF_NAME"
+          test "v$VER" = "$GITHUB_REF_NAME" || {
+            echo "::error::tag $GITHUB_REF_NAME 与版本号 $VER 不一致（期望 v$VER）"
+            exit 1
+          }
+
       - name: 静态检查（ruff）
         run: python -m ruff check .
 
@@ -57,20 +72,31 @@ jobs:
         run: xvfb-run -a python -m pytest -q
 
   build:
-    name: build (${{ matrix.os }})
+    name: build (${{ matrix.slug }})
     needs: gate
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # macOS 待实机验证后再加回（mac 上 --noconsole 产出 .app，zip 步骤已兼容该差异）
-        os: [ubuntu-22.04, windows-latest]
+        include:
+          - os: ubuntu-22.04
+            slug: linux-x64
+          - os: windows-latest
+            slug: win64
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+
+      - name: 读取版本号
+        id: version
+        shell: bash
+        run: |
+          VER=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          echo "value=$VER" >> "$GITHUB_OUTPUT"
 
       - name: 安装 Tk（Linux；PyInstaller 需能 import tkinter 才能收集 Tcl/Tk）
         if: runner.os == 'Linux'
@@ -120,49 +146,118 @@ jobs:
         shell: bash
         run: ls -la dist
 
-      - name: 打成 zip
+      - name: 打成版本化 zip
         shell: bash
         run: |
           # onedir 产物目录名随平台而变：Windows / Linux 为 dist/tg-picker；
           # macOS 上 --noconsole 等价 --windowed，会额外产出 dist/tg-picker.app
           # ——因此两种名字都试，避免 macOS 作业因找不到 tg-picker 目录而失败。
+          VER="${{ steps.version.outputs.value }}"
           if [ -d dist/tg-picker ]; then BASE=tg-picker; else BASE=tg-picker.app; fi
-          echo ">> archiving $BASE"
+          echo ">> archiving $BASE（$VER / ${{ matrix.slug }}）"
           python -c "import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', 'dist', sys.argv[2])" \
-                 "tg-picker-${{ matrix.os }}" "$BASE"
+                 "tg-picker-${VER}-${{ matrix.slug }}" "$BASE"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: tg-picker-${{ matrix.os }}
-          path: tg-picker-${{ matrix.os }}.zip
+          name: tg-picker-${{ matrix.slug }}
+          path: tg-picker-${{ steps.version.outputs.value }}-${{ matrix.slug }}.zip
           if-no-files-found: error
 
-  release:
-    name: attach to release
+  publish:
+    name: 创建 draft Release
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      # 必须 checkout：gh 需要 git 上下文来推断仓库，缺了 .git 会直接报
-      # "failed to run git: fatal: not a git repository"（v0.1.0 那次就是这样失败的）。
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: 创建/更新 Release 并附上各平台产物
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # 再显式带上 --repo：不依赖隐式的 git 推断，双保险。
+
+      - name: 列出产物
+        run: ls -lh artifacts
+
+      - name: 生成 SHA-256 校验文件
         run: |
-          TAG="${{ github.ref_name }}"
-          REPO="${{ github.repository }}"
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo ">> 已存在 $TAG，只替换附件（不动正文）"
-            gh release upload "$TAG" artifacts/*.zip --repo "$REPO" --clobber
-          else
-            echo ">> 新建 $TAG"
-            gh release create "$TAG" artifacts/*.zip --generate-notes --repo "$REPO"
-          fi
+          cd artifacts
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # 发布说明直接写在 workflow 里，避免自动生成的提交列表冲淡重点。
+      # 每次发版时更新「本次更新」与下载表；其余章节可复用。
+      - name: 创建 draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: TG 图片挑选器 ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          files: |
+            artifacts/*.zip
+            artifacts/SHA256SUMS.txt
+          body: |
+            # TG 图片挑选器 ${{ github.ref_name }}
+
+            两种模式：读取本地 Telegram Desktop 缓存（`tdata`，只读），或使用
+            你自己的账号走官方 API 在线挑选。只保存勾选的内容，不改动客户端数据；
+            「禁止保存」的聊天同样可用。
+
+            ## 本次更新
+
+            0.2.0 完成筛选/命名/去重与界面收口：
+
+            - **命名模板**：支持日期、序号等占位符，保存前可预览
+            - **筛选表达式**：`size>=10MB; kind=image; ext=jpg,png` 等条件可叠加
+            - **保存去重**：按身份键 + SHA-256 跳过已保存项；文件被删后可重新保存
+            - **日志抽屉**：保存报告写入日志，失败项按需查看与重试
+            - **侧栏重排**：缓存模式「数据源 → 筛选与排序 → 高级设置」；
+              API 模式登录后分步显示「加载」
+            - **界面**：默认窗口加宽到 1200，恢复 4 列卡片；命令栏搜索与筛选对齐
+
+            完整记录见 [CHANGELOG](https://github.com/yunyiss/tg-picker/blob/main/CHANGELOG.md)。
+
+            ## 下载选择
+
+            | 系统 | 文件 | 说明 |
+            |:---:|---|---|
+            | Windows 10 / 11 x64 | `tg-picker-*-win64.zip` | 解压后运行 `tg-picker.exe` |
+            | Linux x64 | `tg-picker-*-linux-x64.zip` | 解压后运行 `tg-picker` |
+
+            免安装，不需要 Python；内置裁剪版 ffmpeg，解压即用。
+
+            ## 快速开始
+
+            - **缓存模式**：选择 `tdata` 目录 → 开始扫描 → 勾选 → 保存
+            - **API 模式**：填写 api_id / api_hash / 手机号登录 → 输入群或频道 →
+              加载 → 勾选 → 保存
+            - 保存时按命名模板重命名；输出目录可自定义
+
+            ## 完整性校验
+
+            下载 `SHA256SUMS.txt` 后校验：
+
+            ```bash
+            # Linux
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            ```powershell
+            # Windows PowerShell
+            Get-FileHash .\tg-picker-*.zip -Algorithm SHA256
+            ```
+
+            ## 已知限制
+
+            - 当前只发布 Windows / Linux x64；macOS 待实机验证后再提供
+            - 缓存模式只读 `tdata`，不修改也不删除任何原始文件
+            - 本地缓存设了锁时，需要在扫描时输入该密码
+
+            ---
+
+            <sub>MIT License · [README](https://github.com/yunyiss/tg-picker#readme) ·
+            [更新日志](https://github.com/yunyiss/tg-picker/blob/main/CHANGELOG.md) ·
+            [问题反馈](https://github.com/yunyiss/tg-picker/issues)</sub>
