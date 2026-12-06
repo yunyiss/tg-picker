@@ -164,6 +164,7 @@ class App(LangMixin, GridNavMixin):
             ("online.section.load", self._build_chat),
             ("online.section.save", self._build_save_settings),
         ])
+        self._sync_sidebar_for_login()      # 未登录时先收起「加载」分组
         self._build_commandbar(self.shell.commandbar)
         self._build_actions(self.shell.actionbar)
         self._build_grid(self.shell.grid_host)
@@ -221,7 +222,7 @@ class App(LangMixin, GridNavMixin):
         self.log_drawer.sync_button()             # 日志抽屉按钮
         self._sync_more_button()                   # 「更多设置 / 收起设置」
         self._sync_empty_state()                   # 空状态标题与动作
-        self.l_login.configure(text=self._login_text())
+        self._sync_login_mode()                    # 登录状态标签与切换按钮
         self._render_prompt()                      # 待填写的验证码/密码提示
         for it in self.items:                      # 单元格的「视频」角标 / "无预览"占位
             if it.cell is None:
@@ -246,17 +247,21 @@ class App(LangMixin, GridNavMixin):
         self.l_prompt.configure(text=t(key, **kw))
 
     def _build_login(self, parent) -> None:
-        """账号分组：凭据、登录、代理（低频项收起）。"""
+        """账号分组：登录表单与已登录状态二选一，低频代理收进更多设置。"""
         f = ttk.Frame(parent, style="Panel.TFrame")
         f.pack(fill="x")
         self._login_frame = f            # 验证码行要插在它下面
-        self._T(ttk.Label(f, style="Hint.TLabel",
+
+        # 登录表单（未登录时显示；登录后收起，可点「切换账号」重新展开）
+        self.login_form = ttk.Frame(f, style="Panel.TFrame")
+        form = self.login_form
+        self._T(ttk.Label(form, style="Hint.TLabel",
                           wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"), "online.login.hint").pack(
             anchor="w", pady=(0, scale(self.root, 16)))
 
         # 凭据区：统一「标签在上、输入框占满一行」
-        creds = ttk.Frame(f, style="Panel.TFrame")
+        creds = ttk.Frame(form, style="Panel.TFrame")
         creds.pack(fill="x")
         for key, attr in (("online.login.api_id", "e_api_id"),
                           ("online.login.api_hash", "e_api_hash"),
@@ -267,23 +272,20 @@ class App(LangMixin, GridNavMixin):
             entry.pack(fill="x", pady=(0, scale(self.root, 14)))
             setattr(self, attr, entry)
 
-        actions = ttk.Frame(f, style="Panel.TFrame")
+        actions = ttk.Frame(form, style="Panel.TFrame")
         actions.pack(fill="x")
         self.b_login = self._T(
             PillButton(actions, variant="primary", command=self.on_login),
             "online.login.btn")
-        self.b_login.pack(fill="x", pady=(0, scale(self.root, 8)))
-        self.l_login = ttk.Label(actions, text=self._login_text(),
-                                 style="Status.TLabel")
-        self.l_login.pack(anchor="w")
+        self.b_login.pack(fill="x")
 
         # 代理属于低频项，收进「更多设置」
         self._more_open = False
         self.b_more_settings = PillButton(
-            f, variant="ghost", font_size=9, padx=0, pady=4,
+            form, variant="ghost", font_size=9, padx=0, pady=4,
             command=self._toggle_more)
         self.b_more_settings.pack(anchor="w", pady=(scale(self.root, 12), 0))
-        self.more_frame = ttk.Frame(f, style="Panel.TFrame")
+        self.more_frame = ttk.Frame(form, style="Panel.TFrame")
         self._T(ttk.Label(self.more_frame, style="Sub.TLabel"),
                 "online.login.proxy").pack(
             anchor="w", pady=(0, scale(self.root, 6)))
@@ -293,6 +295,19 @@ class App(LangMixin, GridNavMixin):
                           wraplength=scale(self.root, SIDEBAR_CONTENT_W),
                           justify="left"),
                 "online.login.proxy_hint").pack(anchor="w")
+
+        # 已登录状态行（登录后显示）：当前账号 + 切换账号
+        self.login_status = ttk.Frame(f, style="Panel.TFrame")
+        self.l_login = ttk.Label(self.login_status, text=self._login_text(),
+                                 style="Status.TLabel")
+        self.l_login.pack(anchor="w")
+        self.b_switch_account = PillButton(
+            self.login_status, variant="ghost", font_size=9, padx=0, pady=4,
+            command=self._toggle_login_form)
+        self.b_switch_account.pack(anchor="w", pady=(scale(self.root, 8), 0))
+
+        self._login_form_open = True
+        self._sync_login_mode()
         self._sync_more_button()
 
         # 验证码/密码输入行（默认隐藏，收到后台请求时显示）
@@ -311,6 +326,35 @@ class App(LangMixin, GridNavMixin):
         self.l_prompt.pack(anchor="w", pady=(scale(self.root, 6), 0))
         self.e_prompt.bind("<Return>", lambda e: self.on_prompt_submit())
         self.prompt_kind = None
+
+    def _sync_login_mode(self) -> None:
+        """按登录状态切换账号区：未登录只显示表单，登录后显示状态行。"""
+        if not self.logged_in:
+            self._login_form_open = True
+        show_form = self._login_form_open or not self.logged_in
+        if show_form:
+            self.login_form.pack(fill="x")
+        else:
+            self.login_form.pack_forget()
+        self.l_login.configure(text=self._login_text())
+        if self.logged_in:
+            self.login_status.pack_forget()
+            self.login_status.pack(
+                fill="x", pady=(scale(self.root, 12), 0) if show_form else (0, 0))
+            key = ("online.login.collapse" if show_form
+                   else "online.login.switch_account")
+            self.b_switch_account.configure(text=t(key))
+        else:
+            self.login_status.pack_forget()
+
+    def _toggle_login_form(self) -> None:
+        """登录后展开/收起账号表单，用于切换账号。"""
+        self._login_form_open = not self._login_form_open
+        self._sync_login_mode()
+
+    def _sync_sidebar_for_login(self) -> None:
+        """未登录时隐藏「加载」分组，登录后再显示。"""
+        self.shell.set_section_visible("online.section.load", self.logged_in)
 
     def _toggle_more(self) -> None:
         self._more_open = not self._more_open
@@ -468,8 +512,8 @@ class App(LangMixin, GridNavMixin):
 
         # 筛选表达式：只作用于**已加载**的条目，不触发重新扫描
         frow = ttk.Frame(parent, style="Panel.TFrame")
-        frow.pack(fill="x", pady=(4, 0))
-        self._T(ttk.Label(frow, style="Sub.TLabel"),
+        frow.pack(fill="x", pady=(6, 0))
+        self._T(ttk.Label(frow, style="Sub.TLabel", width=10, anchor="w"),
                 "filter.label").pack(side="left")
         self.e_filter = ttk.Entry(frow)
         self.e_filter.pack(side="left", fill="x", expand=True, padx=(8, 8))
@@ -477,8 +521,8 @@ class App(LangMixin, GridNavMixin):
         self._T(PillButton(frow, variant="ghost", font_size=9, padx=10, pady=5,
                            command=self.on_filter_apply),
                 "filter.apply").pack(side="right")
-        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=600,
-                          justify="left"),
+        self._T(ttk.Label(parent, style="Hint.TLabel",
+                          wraplength=scale(self.root, 600), justify="left"),
                 "filter.hint").pack(anchor="w", pady=(2, 0))
 
     def _build_actions(self, parent) -> None:
@@ -1285,10 +1329,12 @@ class App(LangMixin, GridNavMixin):
         self.e_prompt.focus_set()
 
     def _msg_logged_in(self, msg: tuple) -> None:
-        """登录成功：记住显示名、刷新登录状态标签，并收一次会话文件权限。"""
+        """登录成功：收起登录表单、显示加载分组，并收一次会话文件权限。"""
         self.logged_in = True
         self.who = msg[1] or ""
-        self.l_login.configure(text=self._login_text())
+        self._login_form_open = False
+        self._sync_login_mode()                # 换成「已登录 + 切换账号」
+        self._sync_sidebar_for_login()         # 此时才出现「加载」分组
         self._sync_empty_state()               # 空状态改成「去加载」
         harden_session_file()
 

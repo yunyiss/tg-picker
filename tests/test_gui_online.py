@@ -511,12 +511,44 @@ def test_log_drawer_can_be_dragged_taller_and_collapsed(tk_root):
     app._on_close()
 
 
-def test_online_login_button_on_credentials_row(tk_root):
-    """登录按钮与登录状态同组，位于凭据输入框下方。"""
+def test_online_login_button_below_credentials(tk_root):
+    """登录按钮在凭据输入框下方；登录状态单独成行，登录后可整块收起。"""
     app = tp.App(tk_root)
-    assert app.b_login.master is app.l_login.master, "按钮与状态应同组"
     assert app.b_login.master is not app.e_api_id.master, "登录按钮应在凭据输入框下方"
+    assert app.b_login.master.master is app.login_form
+    assert app.l_login.master is app.login_status, "登录状态应独立于登录表单"
     app._on_close()
+
+
+@pytest.mark.gui
+def test_online_sidebar_switches_after_login(tk_root):
+    """未登录只显示账号与保存设置；登录后收起表单并出现加载分组。"""
+    app = tp.App(tk_root)
+    try:
+        load = app.shell.sections["online.section.load"]
+        save = app.shell.sections["online.section.save"]
+        assert load.winfo_manager() == "", "未登录不应显示加载分组"
+        assert save.winfo_manager() == "pack", "保存设置应始终可见"
+        assert app.login_form.winfo_manager() == "pack"
+        assert app.login_status.winfo_manager() == ""
+
+        app._msg_logged_in(("logged_in", "Alice"))
+        tk_root.update_idletasks()
+        assert load.winfo_manager() == "pack", "登录后应出现加载分组"
+        assert app.login_form.winfo_manager() == "", "登录后表单应收起"
+        assert app.login_status.winfo_manager() == "pack"
+        assert app.l_login.cget("text") == i18n.t("online.logged_in", who="Alice")
+
+        # 切换账号：表单重新展开，按钮变成「收起」；再点恢复状态行
+        assert app.b_switch_account.cget("text") == i18n.t(
+            "online.login.switch_account")
+        app.b_switch_account.invoke()
+        assert app.login_form.winfo_manager() == "pack"
+        assert app.b_switch_account.cget("text") == i18n.t("online.login.collapse")
+        app.b_switch_account.invoke()
+        assert app.login_form.winfo_manager() == ""
+    finally:
+        app._on_close()
 
 
 @pytest.mark.gui

@@ -152,6 +152,8 @@
   "online.login.proxy_hint": "Empty = direct; e.g. 127.0.0.1:7897 or socks5://127.0.0.1:7897",
   "online.login.btn": "Sign in / Connect",
   "online.login.not_logged": "Not signed in",
+  "online.login.switch_account": "Switch account",
+  "online.login.collapse": "Collapse",
   "online.login.code_label": "Code / password",
   "online.prompt.code": "A login code was sent to {phone}. Enter it below:",
   "online.prompt.password": "Two-step verification is enabled. Enter your password:",

@@ -45,7 +45,7 @@ def scale(root: Misc, value: int) -> int:
     return int(round(value * dpi_factor(root)))
 
 
-def apply_default_geometry(root: Misc, *, width: int = 1150, height: int = 900,
+def apply_default_geometry(root: Misc, *, width: int = 1200, height: int = 900,
                            min_width: int = 1000, min_height: int = 700) -> None:
     """设置与 DPI 匹配的默认窗口尺寸，并保证不超出屏幕。"""
     s = dpi_factor(root)

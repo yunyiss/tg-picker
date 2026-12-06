@@ -508,6 +508,7 @@ class CacheApp(LangMixin, GridNavMixin):
 
     # ---------- 命令栏（搜索 + 视图概览）----------
     def _build_commandbar(self, parent) -> None:
+        # 第 1 行：日志/报告（左）+ 视图概览（右）
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x")
         self.command_row = row
@@ -517,22 +518,26 @@ class CacheApp(LangMixin, GridNavMixin):
                        state="disabled", command=self.on_view_report),
             "report.view")
         self.b_report.pack(side="left", padx=(6, 0))
-        self._T(ttk.Label(row, style="Sub.TLabel"),
-                "cache.toolbar.search_label").pack(side="left", padx=(8, 0))
-        self._T(PillButton(row, variant="ghost", font_size=9,
-                           padx=10, pady=5, command=self.on_clear_search),
-                "cache.toolbar.clear_search").pack(side="right")
         # 视图概览从操作条移到命令栏，底部只留选择与保存
         self.l_overview = ttk.Label(row, text="", style="Status.TLabel", anchor="e")
-        self.l_overview.pack(side="right", padx=(12, 12))
-        self.e_search = ttk.Entry(row)
+        self.l_overview.pack(side="right")
+
+        # 第 2 行：关键字搜索；清除按钮紧贴输入框右侧，不再漂到行尾
+        srow = ttk.Frame(parent, style="Panel.TFrame")
+        srow.pack(fill="x", pady=(6, 0))
+        self._T(ttk.Label(srow, style="Sub.TLabel", width=10, anchor="w"),
+                "cache.toolbar.search_label").pack(side="left")
+        self._T(PillButton(srow, variant="ghost", font_size=9,
+                           padx=10, pady=5, command=self.on_clear_search),
+                "cache.toolbar.clear_search").pack(side="right")
+        self.e_search = ttk.Entry(srow)
         self.e_search.pack(side="left", fill="x", expand=True, padx=(8, 8))
         self.e_search.bind("<KeyRelease>", self._on_search_key)
 
-        # 筛选表达式：与上面的关键字搜索相互独立（可叠加）
+        # 第 3 行：筛选表达式（与上一行同一标签列宽，输入框左对齐）
         frow = ttk.Frame(parent, style="Panel.TFrame")
-        frow.pack(fill="x", pady=(4, 0))
-        self._T(ttk.Label(frow, style="Sub.TLabel"),
+        frow.pack(fill="x", pady=(6, 0))
+        self._T(ttk.Label(frow, style="Sub.TLabel", width=10, anchor="w"),
                 "filter.label").pack(side="left")
         self.e_filter = ttk.Entry(frow)
         self.e_filter.pack(side="left", fill="x", expand=True, padx=(8, 8))
@@ -540,8 +545,8 @@ class CacheApp(LangMixin, GridNavMixin):
         self._T(PillButton(frow, variant="ghost", font_size=9, padx=10, pady=5,
                            command=self.on_filter_apply),
                 "filter.apply").pack(side="right")
-        self._T(ttk.Label(parent, style="Hint.TLabel", wraplength=600,
-                          justify="left"),
+        self._T(ttk.Label(parent, style="Hint.TLabel",
+                          wraplength=scale(self.root, 600), justify="left"),
                 "filter.hint").pack(anchor="w", pady=(2, 0))
 
     # ---------- 性能档位 ----------

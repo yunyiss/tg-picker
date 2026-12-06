@@ -152,6 +152,8 @@
   "online.login.proxy_hint": "留空=直连；如 127.0.0.1:7897 或 socks5://127.0.0.1:7897",
   "online.login.btn": "登录 / 连接",
   "online.login.not_logged": "未登录",
+  "online.login.switch_account": "切换账号",
+  "online.login.collapse": "收起",
   "online.login.code_label": "验证码/密码",
   "online.prompt.code": "验证码已发送到 {phone}，请在下方输入：",
   "online.prompt.password": "该账号开启了两步验证，请输入密码：",

@@ -393,6 +393,8 @@ def test_sidebar_widgets_fit_content_width(two_apps):
         app.root.minsize(1, 1)
         app.root.geometry("1000x700")    # 接近最小窗口，检查响应式宽度
         app._toggle_more()               # 展开高级项，连同隐藏内容一起检查
+        if "online.section.load" in app.shell.sections:
+            app.shell.set_section_visible("online.section.load", True)
         app.root.update()
 
     for app in (cache_app, online_app):

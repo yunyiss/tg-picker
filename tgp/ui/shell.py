@@ -67,6 +67,10 @@ class AppShell:
     # 运行期状态（在 build_shell / build_sections 里填充）
     section_labels: list = field(default_factory=list)
     sections: dict = field(default_factory=dict)
+    section_order: list = field(default_factory=list)
+    section_labels_map: dict = field(default_factory=dict)
+    section_spacers: dict = field(default_factory=dict)
+    section_visible: dict = field(default_factory=dict)
     _sidebar_open: bool = True
     rail_w: int = 0
     panel_w: int = 0
@@ -77,9 +81,11 @@ class AppShell:
         """在滚动面板里按顺序创建分组；``specs`` 为 ``(标题键, 构建函数)``。"""
         gap = scale(self.panel_inner, 18)
         for i, (key, builder) in enumerate(specs):
+            spacer = None
             if i:
-                ttk.Frame(self.panel_inner, style="Panel.TFrame",
-                          height=gap).pack(fill="x")
+                spacer = ttk.Frame(self.panel_inner, style="Panel.TFrame",
+                                   height=gap)
+                spacer.pack(fill="x")
             label = app._T(ttk.Label(self.panel_inner, style="Section.TLabel"), key)
             label.pack(anchor="w", pady=(0, scale(self.panel_inner, 8)))
             frame = ttk.Frame(self.panel_inner, style="Panel.TFrame")
@@ -87,13 +93,45 @@ class AppShell:
             builder(frame)          # 构建函数自己往 frame 里 pack 内容
             self.section_labels.append(label)
             self.sections[key] = frame
+            self.section_order.append(key)
+            self.section_labels_map[key] = label
+            self.section_spacers[key] = spacer
+            self.section_visible[key] = True
         self._refresh_scrollregion()
         self._bind_wheel(self.panel_inner)
 
+    def set_section_visible(self, key: str, visible: bool) -> None:
+        """显示/隐藏一个分组（标题、内容与前面间距一起处理）。"""
+        if key not in self.sections:
+            return
+        if self.section_visible.get(key, True) == visible:
+            return
+        self.section_visible[key] = visible
+        self._layout_sections()
+
+    def _layout_sections(self) -> None:
+        """按注册顺序重新 pack 可见分组，保证显隐后顺序不变。"""
+        first = True
+        for key in self.section_order:
+            spacer = self.section_spacers[key]
+            label = self.section_labels_map[key]
+            frame = self.sections[key]
+            for widget in (spacer, label, frame):
+                if widget is not None:
+                    widget.pack_forget()
+            if not self.section_visible.get(key, True):
+                continue
+            if not first and spacer is not None:
+                spacer.pack(fill="x")
+            label.pack(anchor="w", pady=(0, scale(self.panel_inner, 8)))
+            frame.pack(fill="x")
+            first = False
+        self._refresh_scrollregion()
+
     def scroll_to(self, key: str) -> None:
-        """滚动到某个分组；侧栏收起时先展开。"""
+        """滚动到某个分组；侧栏收起或分组隐藏时不做处理。"""
         frame = self.sections.get(key)
-        if frame is None:
+        if frame is None or not self.section_visible.get(key, True):
             return
         if not self._sidebar_open:
             self._show_panel()
