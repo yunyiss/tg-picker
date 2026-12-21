@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-21（修复 7.5.3 空 KD2 误报密码错误）
+
+### 修复
+- 本地缓存模式：Telegram Desktop 7.5.3 在未设置本地密码时，会在 `key_datas`
+  末尾写入 `wrap_count=0` 的 KD2 占位块。旧逻辑把任意 KD2 都当成密码保护，
+  `parse_wraps()` 又拒绝 0 条 wrap，异常最终被映射成「密码错误」。
+  现在只有真正带 passcode wrap 的 KD2 才视为受保护，空 KD2 回落到旧的
+  无密码读取路径；同一 `key_datas` 内存在多个 KD2 块时也能正确判断。
+
+### 验证
+- 新增合成回归用例：空 KD2 解析、空 KD2 + 旧格式无密码回落、多个 KD2 块、
+  空 KD2 直接读取的明确报错。
+- `pytest tests/test_tdata_passcode.py`：14 passed / 1 skipped；`ruff` / `mypy` 通过。
+
 ## 2026-12-07（文档体系梳理）
 
 ### 文档
