@@ -4,9 +4,12 @@
 QByteArray，密钥用 ``SHA512 + PBKDF2-HMAC-SHA512`` 派生；7.3.1 起新增了
 ``KD2`` 结构，把本地密钥再包一层内存困难 KDF（Argon2id 或 scrypt）。
 
+7.5.3 在**未设置本地密码**时也会写入 ``wrap_count=0`` 的空 KD2 占位块，
+它不代表需要密码；此时必须回落到旧的无密码读取路径。
+
 本模块只做两件事：
 
-- 识别 ``key_datas`` 里的 ``KD2`` 块；
+- 识别 ``key_datas`` 里真正带有 passcode wrap 的 ``KD2`` 块；
 - 按 wrap 中记录的 KDF 参数派生密钥并解密，返回 256 字节 LocalKey。
 
 不改 ``_vendor/tg_scoop`` 原样副本；旧格式仍由它处理。
@@ -87,20 +90,29 @@ def _read_blobs(tdata: Path) -> list[bytes]:
     return blobs
 
 
-def _find_kd2(tdata: Path) -> bytes | None:
-    """返回 KD2 块；旧格式返回 ``None``。"""
+def _kd2_blobs(tdata: Path) -> list[bytes]:
+    """返回 ``key_datas`` 中的全部 KD2 块；读取失败时返回空列表。"""
     try:
-        for blob in _read_blobs(Path(tdata)):
-            if blob.startswith(KD2_MAGIC):
-                return blob
+        blobs = _read_blobs(Path(tdata))
     except Exception:
-        return None
-    return None
+        return []
+    return [blob for blob in blobs if blob.startswith(KD2_MAGIC)]
 
 
 def has_kd2(tdata: Path) -> bool:
-    """判断 tdata 是否使用新版 KD2 密钥结构。"""
-    return _find_kd2(Path(tdata)) is not None
+    """判断 tdata 是否真的带有 passcode wrap。
+
+    ``wrap_count=0`` 的空 KD2 只是 Telegram 7.5.3 的占位块，不代表需要密码；
+    若同一文件里还有带 wrap 的 KD2，仍应视为受密码保护。结构损坏或版本未知
+    时按“有密码”处理，避免误走无密码路径。
+    """
+    for blob in _kd2_blobs(Path(tdata)):
+        try:
+            if parse_wraps(blob):
+                return True
+        except Exception:
+            return True
+    return False
 
 
 def _u32(data: bytes, pos: int) -> int:
@@ -123,8 +135,10 @@ def parse_wraps(blob: bytes) -> list[PasscodeWrap]:
 
     布局（7.3.1 实测）::
 
-        "KD2\\0" | version | app_lock | wrap_count
+        "KD2\\0" | version | app_lock | wrap_count(0~8)
         repeat: flags | kind | memory | time | parallel | salt | encrypted
+
+    ``wrap_count=0`` 是 7.5.3 在无本地密码时写入的占位块，返回空列表。
     """
     if not blob.startswith(KD2_MAGIC):
         raise ValueError("not a KD2 blob")
@@ -135,7 +149,7 @@ def parse_wraps(blob: bytes) -> list[PasscodeWrap]:
     _app_lock = _u32(blob, pos)
     count = _u32(blob, pos + 4)
     pos += 8
-    if not 1 <= count <= _MAX_WRAPS:
+    if not 0 <= count <= _MAX_WRAPS:
         raise ValueError(f"bad KD2 wrap count: {count}")
     wraps: list[PasscodeWrap] = []
     for _ in range(count):
@@ -187,6 +201,7 @@ def read_kd2_local_key(tdata: Path, passcode: str) -> bytes:
     """解密 KD2 wrap，返回 256 字节 LocalKey。
 
     Raises:
+        ValueError: KD2 块缺失或没有任何 passcode wrap。
         PasswordRequiredError: 未提供密码（由调用方映射成界面文案）。
         PasscodeError: 密码错误或 KDF 不支持。
     """
@@ -194,10 +209,14 @@ def read_kd2_local_key(tdata: Path, passcode: str) -> bytes:
     from tg_scoop.exceptions import PasswordRequiredError
     from tg_scoop.tdata_reader import decrypt_local
 
-    blob = _find_kd2(Path(tdata))
-    if blob is None:
+    blobs = _kd2_blobs(Path(tdata))
+    if not blobs:
         raise ValueError("not a KD2 tdata")
-    wraps = parse_wraps(blob)
+    wraps: list[PasscodeWrap] = []
+    for blob in blobs:
+        wraps.extend(parse_wraps(blob))
+    if not wraps:
+        raise ValueError("KD2 has no passcode wraps")
     if not passcode:
         raise PasswordRequiredError(
             "this tdata is protected by a local passcode; rerun with --password"

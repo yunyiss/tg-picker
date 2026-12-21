@@ -94,6 +94,12 @@ def _kd2_payload(wrap: bytes) -> bytes:
     return _qbytes(_kd2(wrap))
 
 
+def _kd2_empty() -> bytes:
+    """7.5.3 未设置本地密码时写入的空 KD2 占位块。"""
+    # KD2 | version=2 | app_lock=0 | wrap_count=0
+    return b"KD2\0" + struct.pack(">III", 2, 0, 0)
+
+
 def _write_tdata(tmp_path: Path, key_datas: bytes) -> Path:
     tdata = tmp_path / "tdata"
     (tdata / "user_data" / "cache").mkdir(parents=True)
@@ -160,6 +166,18 @@ def test_parse_wraps_rejects_truncated_blob():
         tdata_passcode.parse_wraps(b"KD2\0" + b"\0\0\0\2")
 
 
+def test_parse_wraps_accepts_empty_kd2():
+    """7.5.3 的 wrap_count=0 是合法占位块，不应再被当成损坏数据。"""
+    assert tdata_passcode.parse_wraps(_kd2_empty()) == []
+
+
+def test_empty_kd2_direct_read_is_rejected_clearly(tmp_path: Path):
+    """直接读取空 KD2 应报“没有 wrap”，而不是误导成密码错误。"""
+    tdata = _write_tdata(tmp_path, _tdf(_qbytes(_kd2_empty())))
+    with pytest.raises(ValueError, match="no passcode wraps"):
+        tdata_passcode.read_kd2_local_key(tdata, "")
+
+
 def test_legacy_key_datas_still_works(tmp_path: Path):
     """旧格式不能被新分支误伤：仍走 tg-scoop 的 PBKDF2 路径。"""
     passcode = "pw"
@@ -172,6 +190,56 @@ def test_legacy_key_datas_still_works(tmp_path: Path):
     tdata = _write_tdata(tmp_path, _tdf(payload))
     assert not tdata_passcode.has_kd2(tdata)
     assert cs.get_reader(tdata, passcode).cache_roots()
+
+
+def test_empty_kd2_without_passcode_uses_legacy_path(tmp_path: Path):
+    """回归：7.5.3 无密码时的空 KD2 不能阻止正常的无密码读取。
+
+    真实结构是旧的三段式 key_datas 后面追加一个 ``wrap_count=0`` 的 KD2；
+    ``has_kd2`` 必须返回 False，让 ``CacheReader`` 回落 ``read_local_key("")``。
+    """
+    passcode_key = create_local_key(b"", SALT)
+    legacy = (
+        _qbytes(SALT)
+        + _qbytes(_encrypt_local(LOCAL_KEY, passcode_key))
+        + _qbytes(b"")
+    )
+    tdata = _write_tdata(tmp_path, _tdf(legacy + _qbytes(_kd2_empty())))
+
+    assert not tdata_passcode.has_kd2(tdata)
+    assert cs.get_reader(tdata, "").cache_roots()
+
+
+def test_has_kd2_requires_an_actual_wrap(tmp_path: Path, monkeypatch):
+    """多个 KD2 块时，只要有一个带 wrap 就仍按受密码保护处理。"""
+    empty = _kd2_empty()
+    protected = _kd2(_argon2_wrap("test-pass"))
+
+    monkeypatch.setattr(tdata_passcode, "_read_blobs", lambda _t: [empty])
+    assert not tdata_passcode.has_kd2(tmp_path)
+
+    monkeypatch.setattr(tdata_passcode, "_read_blobs",
+                        lambda _t: [empty, protected])
+    assert tdata_passcode.has_kd2(tmp_path)
+
+
+def test_empty_kd2_before_protected_block_still_reads(tmp_path: Path):
+    """空 KD2 排在前面时，不能遮住后面真正带 wrap 的 KD2。"""
+    passcode_key = create_local_key(b"", SALT)
+    legacy = (
+        _qbytes(SALT)
+        + _qbytes(_encrypt_local(LOCAL_KEY, passcode_key))
+        + _qbytes(b"")
+    )
+    key_datas = _tdf(
+        legacy
+        + _qbytes(_kd2_empty())
+        + _qbytes(_kd2(_argon2_wrap("test-pass")))
+    )
+    tdata = _write_tdata(tmp_path, key_datas)
+
+    assert tdata_passcode.has_kd2(tdata)
+    assert tdata_passcode.read_kd2_local_key(tdata, "test-pass") == LOCAL_KEY
 
 
 def test_cache_reader_maps_kd2_errors(tmp_path: Path):
